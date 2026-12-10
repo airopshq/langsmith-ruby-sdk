@@ -655,6 +655,20 @@ RSpec.describe Langsmith::Run do
       expect(run.to_headers["baggage"]).to eq("langsmith-project=default")
     end
 
+    it "transcodes a non-UTF-8 project before percent-encoding it" do
+      Langsmith.configure { |config| config.project = String.new("caf\xE9").force_encoding(Encoding::ISO_8859_1) }
+      run = described_class.new(name: "test_run")
+
+      expect(run.to_headers["baggage"]).to eq("langsmith-project=caf%C3%A9")
+    end
+
+    it "never raises for a project with invalid bytes" do
+      Langsmith.configure { |config| config.project = "a\xFF".b }
+      run = described_class.new(name: "test_run")
+
+      expect(run.to_headers["baggage"]).to start_with("langsmith-project=a")
+    end
+
     it "includes tags before the project" do
       run = described_class.new(name: "test_run", tags: %w[b a])
 

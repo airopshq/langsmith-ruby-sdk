@@ -355,6 +355,54 @@ RSpec.describe Langsmith do
 
         expect(ran).to be false
       end
+
+      it "rejects a context with invalid bytes before running the block" do
+        ran = false
+
+        expect do
+          described_class.with_parent(context.merge("tenant_id" => "\xFF".b)) { ran = true }
+        end.to raise_error(ArgumentError, /tenant_id/)
+
+        expect(ran).to be false
+      end
+    end
+
+    context "when already inside an existing trace" do
+      it "keeps the current parent when there is no parent to continue" do
+        outer = nil
+        current_inside = nil
+        child_parent_id = nil
+
+        described_class.trace("outer") do |outer_run|
+          outer = outer_run
+          described_class.with_parent(nil) do
+            current_inside = described_class.current_run
+            described_class.trace("child") { child_parent_id = described_class.current_run.parent_run_id }
+          end
+        end
+
+        expect(current_inside.id).to eq(outer.id)
+        expect(child_parent_id).to eq(outer.id)
+      end
+
+      it "keeps the current parent when a trace header is malformed" do
+        outer = nil
+        current_inside = nil
+        child_parent_id = nil
+
+        expect do
+          described_class.trace("outer") do |outer_run|
+            outer = outer_run
+            described_class.with_parent("langsmith-trace" => "garbage") do
+              current_inside = described_class.current_run
+              described_class.trace("child") { child_parent_id = described_class.current_run.parent_run_id }
+            end
+          end
+        end.to output(/Ignoring invalid langsmith-trace header/).to_stderr
+
+        expect(current_inside.id).to eq(outer.id)
+        expect(child_parent_id).to eq(outer.id)
+      end
     end
 
     context "with HTTP headers" do
@@ -405,6 +453,39 @@ RSpec.describe Langsmith do
 
         expect(ran).to be true
         expect(Langsmith::Context.run_stack).to be_empty
+      end
+
+      it "ignores unrelated header keys with invalid bytes or odd types" do
+        child = nil
+        bad_key = String.new("\xFF").force_encoding(Encoding::UTF_8)
+
+        described_class.with_parent({ bad_key => "junk", 42 => "junk" }.merge(headers)) do
+          described_class.trace("child") { child = described_class.current_run }
+        end
+
+        expect(child.parent_run_id).to eq(parent_id)
+        expect(child.session_name).to eq("remote-project")
+      end
+
+      it "treats an empty project baggage item as absent so project: wins" do
+        child = nil
+
+        described_class.with_parent(headers.merge("baggage" => "langsmith-project=")) do
+          described_class.trace("child", project: "explicit") { child = described_class.current_run }
+        end
+
+        expect(child.session_name).to eq("explicit")
+      end
+
+      it "treats an empty project baggage item as absent so the config project wins" do
+        described_class.configure { |config| config.project = "config-project" }
+        child = nil
+
+        described_class.with_parent(headers.merge("baggage" => "langsmith-project=")) do
+          described_class.trace("child") { child = described_class.current_run }
+        end
+
+        expect(child.session_name).to eq("config-project")
       end
 
       it "runs the block as a root trace when the header is missing" do

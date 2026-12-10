@@ -125,6 +125,41 @@ RSpec.describe Langsmith::RemoteParent do
     it "rejects non-String session fields" do
       expect { described_class.from(context.merge("tenant_id" => 42)) }.to raise_error(ArgumentError, /tenant_id/)
     end
+
+    it "rejects session fields that cannot be represented as UTF-8" do
+      expect do
+        described_class.from(context.merge("tenant_id" => "\xFF".b))
+      end.to raise_error(ArgumentError, /tenant_id/)
+      expect do
+        described_class.from(context.merge("session_name" => String.new("a\xFF").force_encoding(Encoding::UTF_8)))
+      end.to raise_error(ArgumentError, /session_name/)
+    end
+
+    it "transcodes non-UTF-8 session fields to UTF-8" do
+      parent = described_class.from(
+        context.merge("session_name" => String.new("caf\xE9").force_encoding(Encoding::ISO_8859_1))
+      )
+
+      expect(parent.session_name).to eq("café")
+      expect(parent.session_name.encoding).to eq(Encoding::UTF_8)
+      expect(JSON.parse(JSON.generate(parent.to_context))).to eq(parent.to_context)
+    end
+
+    it "relabels a binary String that is valid UTF-8" do
+      parent = described_class.from(context.merge("session_name" => "café".b))
+
+      expect(parent.session_name).to eq("café")
+      expect(parent.session_name.encoding).to eq(Encoding::UTF_8)
+    end
+
+    it "ignores odd keys when detecting the context form" do
+      expect do
+        described_class.from(String.new("\xFF").force_encoding(Encoding::UTF_8) => 1, "id" => child_id)
+      end.to raise_error(ArgumentError, /dotted_order/)
+      expect do
+        described_class.from(42 => 1, id: child_id)
+      end.to raise_error(ArgumentError, /dotted_order/)
+    end
   end
 
   describe ".from with unusable input" do
@@ -245,6 +280,27 @@ RSpec.describe Langsmith::RemoteParent do
       expect(parent.session_name).to be_nil
     end
 
+    it "treats an empty project baggage item as absent" do
+      parent = described_class.from("langsmith-trace" => child_dotted_order, "baggage" => "langsmith-project=")
+
+      expect(parent.session_name).to be_nil
+    end
+
+    it "treats a whitespace-only project baggage item as absent" do
+      parent = described_class.from("langsmith-trace" => child_dotted_order, "baggage" => "langsmith-project=%20")
+
+      expect(parent.session_name).to be_nil
+    end
+
+    it "ignores unrelated keys with invalid bytes or odd types" do
+      bad_key = String.new("\xFF").force_encoding(Encoding::UTF_8)
+      parent = described_class.from(bad_key => "junk", 42 => "junk", "langsmith-trace" => child_dotted_order,
+                                    "baggage" => "langsmith-project=p")
+
+      expect(parent.id).to eq(child_id)
+      expect(parent.session_name).to eq("p")
+    end
+
     it "ignores invalid UTF-8 percent sequences in the project" do
       parent = described_class.from("langsmith-trace" => child_dotted_order, "baggage" => "langsmith-project=%FF")
 
@@ -332,6 +388,32 @@ RSpec.describe Langsmith::RemoteParent do
       expect(parent).to be_frozen
       expect(parent).not_to respond_to(:id=)
       expect(parent).not_to respond_to(:dotted_order=)
+    end
+
+    it "copies strings so mutating the input hash cannot change it" do
+      id = String.new(child_id)
+      session_name = String.new("my project/α+β")
+      parent = described_class.from(context.merge("id" => id, "session_name" => session_name))
+
+      id << "-changed"
+      session_name << "-changed"
+
+      expect(parent.id).to eq(child_id)
+      expect(parent.session_name).to eq("my project/α+β")
+    end
+
+    it "freezes its fields so mutating them cannot change it" do
+      parent = described_class.from(context)
+
+      expect { parent.id << "-changed" }.to raise_error(FrozenError)
+      expect { parent.to_context["session_name"] << "-changed" }.to raise_error(FrozenError)
+      expect(parent.session_name).to eq("my project/α+β")
+    end
+
+    it "keeps the encoding helpers private" do
+      expect(described_class).not_to respond_to(:baggage_for)
+      expect(described_class).not_to respond_to(:percent_encode)
+      expect(described_class).not_to respond_to(:percent_decode)
     end
   end
 end

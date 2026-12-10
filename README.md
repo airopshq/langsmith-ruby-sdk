@@ -235,9 +235,9 @@ header). The `list_*` methods page through the API internally: `limit: nil` retu
 ```ruby
 client = Langsmith.client
 
-# Read a dataset by id or exact name, or list the datasets that match.
-dataset = client.read_dataset(dataset_name: "brand-kit-regions-v1")   # APIError (404) when missing
-dataset = client.list_datasets(dataset_name: "brand-kit-regions-v1").first # nil when missing
+# Read a dataset by id or exact name (APIError 404 when missing), or list matching datasets.
+dataset = client.read_dataset(dataset_name: "brand-kit-regions-v1")
+found = client.list_datasets(dataset_name: "brand-kit-regions-v1").first # nil when missing
 client.list_datasets(dataset_name_contains: "brand-kit", limit: 5)
 
 # Create and delete a dataset (metadata lands under extra.metadata).
@@ -265,7 +265,7 @@ An experiment is a project with a `reference_dataset_id`. Look one up by name, t
 ```ruby
 experiment = client.read_project(project_name: "final-brand-kit-regions-0ff318ca", include_stats: true)
 experiment[:run_count]      # => 51  (include_stats: true)
-experiment[:feedback_stats] # => { "correctness" => { ... } }
+experiment[:feedback_stats] # => { region_accuracy: { ... }, ... }
 
 root_runs = client.list_runs(project_id: experiment[:id], is_root: true)
 failed = client.list_runs(project_id: experiment[:id], is_root: true, error: true, limit: 1)

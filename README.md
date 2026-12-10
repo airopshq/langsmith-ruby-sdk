@@ -225,6 +225,56 @@ If one evaluator raises, the others still run. If your example block raises, the
 - `:failed`
 - `:results` (per-example `:example_id`, `:run_id`, `:status`, `:error`, `:feedback`)
 
+## Datasets, Examples, Projects, Runs and Feedback
+
+`Langsmith.client` also exposes the dataset, example, project (session), run and feedback endpoints directly. The
+method names mirror the Python SDK, everything is keyword arguments, and responses are plain hashes with Symbol keys.
+Every method takes `tenant_id:`, which falls back to `Langsmith.configuration.tenant_id` (sent as the `X-Tenant-Id`
+header). The `list_*` methods page through the API internally: `limit: nil` returns everything, `limit: n` at most n.
+
+```ruby
+client = Langsmith.client
+
+# Read a dataset by id or exact name, or list the datasets that match.
+dataset = client.read_dataset(dataset_name: "brand-kit-regions-v1")   # APIError (404) when missing
+dataset = client.list_datasets(dataset_name: "brand-kit-regions-v1").first # nil when missing
+client.list_datasets(dataset_name_contains: "brand-kit", limit: 5)
+
+# Create and delete a dataset (metadata lands under extra.metadata).
+created = client.create_dataset(name: "brand-kit-regions-v2", description: "Regions regression set",
+                                metadata: { owner: "evals" })
+client.delete_dataset(dataset_id: created[:id])
+```
+
+Examples page through the whole dataset, and `as_of:` reads it as of a dataset version or timestamp:
+
+```ruby
+all_examples = client.list_examples(dataset_id: dataset[:id])                    # every example
+client.list_examples(dataset_id: dataset[:id], as_of: Time.now - 86_400, limit: 10, offset: 20)
+client.list_examples(dataset_id: dataset[:id], example_ids: [id_a, id_b], splits: ["test"])
+
+example = client.create_example(dataset_id: dataset[:id], inputs: { question: "..." },
+                                outputs: { answer: "..." }, metadata: { source: "faq" },
+                                split: "test")
+client.update_example(example_id: example[:id], outputs: { answer: "..." })
+client.read_example(example_id: example[:id])
+```
+
+An experiment is a project with a `reference_dataset_id`. Look one up by name, then read its runs and feedback:
+
+```ruby
+experiment = client.read_project(project_name: "final-brand-kit-regions-0ff318ca", include_stats: true)
+experiment[:run_count]      # => 51  (include_stats: true)
+experiment[:feedback_stats] # => { "correctness" => { ... } }
+
+root_runs = client.list_runs(project_id: experiment[:id], is_root: true)
+failed = client.list_runs(project_id: experiment[:id], is_root: true, error: true, limit: 1)
+feedback = client.list_feedback(run_ids: root_runs.map { |run| run[:id] }, feedback_key: "correctness")
+```
+
+`read_dataset` and `read_project` raise `Langsmith::Client::APIError` with `status_code == 404` when the id or exact
+name does not exist; their `list_*` counterparts return `[]`.
+
 ## Examples
 
 See [`examples/LLM_TRACING.md`](examples/LLM_TRACING.md) for comprehensive examples including:

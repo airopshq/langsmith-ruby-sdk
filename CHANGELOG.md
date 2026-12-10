@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Client#list_datasets` (`GET /api/v1/datasets`), `#read_dataset` (`GET /api/v1/datasets/{id}` or `?name=`),
+  `#create_dataset` (`POST /api/v1/datasets`) and `#delete_dataset` (`DELETE /api/v1/datasets/{id}`).
+- Example filters on `Client#list_examples` (`example_ids:`, `as_of:`, `splits:`, `metadata:`), plus `#read_example`
+  (`GET /api/v1/examples/{id}`), `#create_example` (`POST /api/v1/examples`) and `#update_example`
+  (`PATCH /api/v1/examples/{id}`).
+- `Client#list_projects` (`GET /api/v1/sessions`) and `#read_project` (`GET /api/v1/sessions/{id}` or `?name=`) for
+  projects and experiments (an experiment is a project with a reference dataset).
+- `Client#list_runs` (`POST /api/v1/runs/query`), following the response cursor internally.
+- `Client#list_feedback` (`GET /api/v1/feedback`).
+- All `list_*` methods page through the API internally: `limit: nil` returns every row, `limit: n` at most n.
+- Array query parameters are sent as repeated parameters (`id=a&id=b`), which is what the LangSmith API expects.
+
+### Fixed
+
+- `Client#list_examples` now pages through the dataset instead of returning only the API's first page: with
+  `limit: nil` it returns every example (previously the first 100), `limit: n` returns at most n examples in total
+  (`limit > 100` no longer fails with 422), and `offset:` is the starting offset. `Langsmith::Evaluation.run` stops
+  silently truncating datasets at 100 examples as a result.
+- `Client#create_feedback` rounds `Float` scores to 4 decimal places, which is all LangSmith accepts, and sends a
+  rounded `-0.0` as `0.0` (Python-SDK parity). `Integer` scores, booleans and `nil` are unchanged, and `score: false`
+  / `value: false` are now sent instead of being dropped from the payload.
+
 ## [0.4.1] - 2026-11-10
 
 ### Changed

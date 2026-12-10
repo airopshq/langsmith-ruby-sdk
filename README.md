@@ -179,6 +179,43 @@ Langsmith.trace("openai_call", run_type: "llm") do |run|
 end
 ```
 
+### Token details and costs
+
+Cache reads, reasoning tokens and costs can be recorded too (the keys mirror the Python SDK's
+`UsageMetadata` schema):
+
+```ruby
+Langsmith.trace("openai_call", run_type: "llm") do |run|
+  response = openai_client.chat(parameters: { model: "gpt-4o", messages: messages })
+  usage = response["usage"]
+
+  run.set_token_usage(
+    input_tokens: usage["prompt_tokens"],
+    output_tokens: usage["completion_tokens"],
+    input_token_details: {
+      cache_read: usage.dig("prompt_tokens_details", "cached_tokens")
+    },
+    output_token_details: {
+      reasoning: usage.dig("completion_tokens_details", "reasoning_tokens")
+    },
+    input_cost: 0.0025,
+    output_cost: 0.0100,
+    total_cost: 0.0125
+  )
+
+  response.dig("choices", 0, "message", "content")
+end
+```
+
+Rules:
+
+- Calls merge: previously recorded values are kept unless the new call sets them.
+- A `nil` keyword means "not given" and leaves the existing value untouched.
+- `total_tokens` is computed from the merged `input_tokens` + `output_tokens` when not given; an explicit
+  `total_tokens:` always wins.
+- Costs (`input_cost`, `output_cost`, `total_cost`) are passed through as given, never computed.
+- Detail hashes merge key by key; `nil` entries inside them are ignored.
+
 ## Evaluations (Datasets + Experiments)
 
 Run your app against a LangSmith dataset and attach evaluator feedback to each traced example run:

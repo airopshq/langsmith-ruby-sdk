@@ -151,6 +151,37 @@ RSpec.describe Langsmith do
         expect(captured_run.outputs).to eq({ formatted: "value" })
       end
     end
+
+    context "with capture_runs and no API key" do
+      it "keeps outputs set in the block and returns the block value (#16)" do
+        expect(described_class.tracing_enabled?).to be false
+        marker = Object.new
+        result = nil
+
+        runs = described_class.capture_runs do
+          result = described_class.trace("llm call", run_type: "llm") do |run|
+            run.outputs = { message: { role: "assistant", content: "Hi" } }
+            marker
+          end
+        end
+
+        run = runs.first
+        expect(result).to be(marker)
+        expect(run).to be_finished
+        expect(run.outputs).to eq({ message: { role: "assistant", content: "Hi" } })
+      end
+
+      it "records outputs formatted by process_outputs" do
+        expect(described_class.tracing_enabled?).to be false
+        process_outputs = ->(value) { { message: { role: "assistant", content: value } } }
+
+        runs = described_class.capture_runs do
+          described_class.trace("llm call", run_type: "llm", process_outputs: process_outputs) { "Hello" }
+        end
+
+        expect(runs.map(&:outputs)).to eq([{ message: { role: "assistant", content: "Hello" } }])
+      end
+    end
   end
 
   describe ".current_run" do

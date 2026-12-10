@@ -28,17 +28,17 @@ RSpec.describe Langsmith::Client::Datasets do
   end
 
   describe "#list_datasets" do
-    let(:rows) { [{ id: "ds-1", name: "brand-kit-regions-v1", example_count: 51 }] }
+    let(:rows) { [{ id: "ds-1", name: "faq-golden-v1", example_count: 51 }] }
 
     it "requests the dataset list with the filters" do
       stub = stub_request(:get, flat_query("data_type" => "kv", "limit" => "100", "name" => "ds",
-                                           "name_contains" => "brand", "offset" => "0"))
+                                           "name_contains" => "faq", "offset" => "0"))
              .to_return(status: 200, body: rows.to_json, headers: json_headers)
 
-      result = client.list_datasets(dataset_name: "ds", dataset_name_contains: "brand", data_type: "kv")
+      result = client.list_datasets(dataset_name: "ds", dataset_name_contains: "faq", data_type: "kv")
 
       expect(stub).to have_been_requested
-      expect(result.first).to eq(id: "ds-1", name: "brand-kit-regions-v1", example_count: 51)
+      expect(result.first).to eq(id: "ds-1", name: "faq-golden-v1", example_count: 51)
     end
 
     it "serializes the metadata filter as JSON" do
@@ -50,11 +50,30 @@ RSpec.describe Langsmith::Client::Datasets do
       expect(stub).to have_been_requested
     end
 
-    it "sends repeated id params for dataset_ids" do
-      # WebMock normalizes repeated query params, so assert on the connection's own encoding.
-      uri = client.send(:connection).build_url("/api/v1/datasets", { id: %w[ds-1 ds-2] })
+    it "sends repeated id params for dataset_ids on the wire" do
+      sent = []
+      stub = stub_request(:get, lambda { |uri|
+        sent << uri.query if uri.path == "/api/v1/datasets"
+        uri.path == "/api/v1/datasets"
+      }).to_return(status: 200, body: rows.to_json, headers: json_headers)
 
-      expect(uri.query).to eq("id=ds-1&id=ds-2")
+      with_flat_array_query { client.list_datasets(dataset_ids: %w[ds-1 ds-2]) }
+
+      expect(stub).to have_been_requested
+      expect(sent.last).to include("id=ds-1&id=ds-2")
+      expect(sent.last).not_to include("%5B%5D")
+    end
+
+    it "returns [] without a request for an empty dataset_ids filter" do
+      result = client.list_datasets(dataset_ids: [])
+
+      expect(result).to eq([])
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+
+    it "raises ArgumentError for a negative limit" do
+      expect { client.list_datasets(limit: -1) }.to raise_error(ArgumentError, /negative/)
+      expect(a_request(:any, /.*/)).not_to have_been_made
     end
 
     it "pages through the results until a short page" do
@@ -94,7 +113,7 @@ RSpec.describe Langsmith::Client::Datasets do
   end
 
   describe "#read_dataset" do
-    let(:dataset) { { id: "ds-1", name: "brand-kit-regions-v1", tenant_id: tenant_id, example_count: 51 } }
+    let(:dataset) { { id: "ds-1", name: "faq-golden-v1", tenant_id: tenant_id, example_count: 51 } }
 
     it "sends GET to /api/v1/datasets/:id" do
       stub = stub_request(:get, "#{datasets_url}/ds-1")
@@ -107,12 +126,12 @@ RSpec.describe Langsmith::Client::Datasets do
     end
 
     it "looks a dataset up by exact name and ignores other matches" do
-      other = { id: "ds-other", name: "brand-kit-regions-v1-old" }
+      other = { id: "ds-other", name: "faq-golden-v1-old" }
       stub = stub_request(:get, datasets_url)
-             .with(query: hash_including("name" => "brand-kit-regions-v1"))
+             .with(query: hash_including("name" => "faq-golden-v1"))
              .to_return(status: 200, body: [other, dataset].to_json, headers: json_headers)
 
-      result = client.read_dataset(dataset_name: "brand-kit-regions-v1")
+      result = client.read_dataset(dataset_name: "faq-golden-v1")
 
       expect(stub).to have_been_requested
       expect(result[:id]).to eq("ds-1")

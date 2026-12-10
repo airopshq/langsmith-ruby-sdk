@@ -21,6 +21,9 @@ module Langsmith
       # @raise [APIError] if the request fails
       def list_examples(dataset_id:, example_ids: nil, as_of: nil, splits: nil, metadata: nil, limit: nil, offset: nil,
                         tenant_id: nil)
+        return [] if empty_filter?(example_ids) || empty_filter?(splits)
+        return [] if no_rows?(limit)
+
         params = { dataset: dataset_id }
         params[:id] = Array(example_ids) unless example_ids.nil?
         params[:as_of] = format_time(as_of) unless as_of.nil?

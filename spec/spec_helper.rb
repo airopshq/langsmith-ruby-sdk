@@ -3,6 +3,7 @@
 require "langsmith"
 require "webmock/rspec"
 
+require_relative "support/flat_array_query"
 require_relative "support/no_retry_backoff"
 
 RSpec.configure do |config|

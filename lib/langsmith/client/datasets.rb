@@ -17,6 +17,9 @@ module Langsmith
       # @raise [APIError] if the request fails
       def list_datasets(dataset_ids: nil, dataset_name: nil, dataset_name_contains: nil, data_type: nil, metadata: nil,
                         limit: nil, tenant_id: nil)
+        return [] if empty_filter?(dataset_ids)
+        return [] if no_rows?(limit)
+
         params = {}
         params[:id] = Array(dataset_ids) unless dataset_ids.nil?
         params[:name] = dataset_name unless dataset_name.nil?

@@ -367,14 +367,24 @@ RSpec.describe Langsmith::Client do
       expect(stub).to have_been_requested
     end
 
-    it "rounds float scores to four decimals" do
-      stub = stub_request(:post, "#{endpoint}/api/v1/feedback")
-             .with { |request| request.body.include?('"score":0.3333') }
-             .to_return(status: 200, body: feedback_response, headers: json_headers)
+    # Expected values checked against Python's `round(score, 4)` (half to even) on the host.
+    {
+      0.03125 => "0.0312",
+      0.09375 => "0.0938",
+      -0.03125 => "-0.0312",
+      0.33333333 => "0.3333",
+      0.1859714 => "0.186",
+      0.00045 => "0.0004"
+    }.each do |score, serialized|
+      it "rounds #{score} to #{serialized}" do
+        stub = stub_request(:post, "#{endpoint}/api/v1/feedback")
+               .with { |request| request.body.include?("\"score\":#{serialized}") }
+               .to_return(status: 200, body: feedback_response, headers: json_headers)
 
-      client.create_feedback(run_id: "run-123", key: "correctness", score: 0.33333333)
+        client.create_feedback(run_id: "run-123", key: "correctness", score: score)
 
-      expect(stub).to have_been_requested
+        expect(stub).to have_been_requested
+      end
     end
 
     it "sends a rounded negative zero as 0.0" do

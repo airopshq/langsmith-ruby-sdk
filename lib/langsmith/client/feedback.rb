@@ -14,6 +14,9 @@ module Langsmith
       # @return [Array<Hash>] feedback objects
       # @raise [APIError] if the request fails
       def list_feedback(run_ids: nil, feedback_key: nil, feedback_source_type: nil, limit: nil, tenant_id: nil)
+        return [] if empty_filter?(run_ids) || empty_filter?(feedback_key) || empty_filter?(feedback_source_type)
+        return [] if no_rows?(limit)
+
         params = {}
         params[:run] = Array(run_ids) unless run_ids.nil?
         params[:key] = Array(feedback_key) unless feedback_key.nil?

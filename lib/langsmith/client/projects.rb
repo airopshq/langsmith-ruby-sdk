@@ -19,6 +19,9 @@ module Langsmith
       # @raise [APIError] if the request fails
       def list_projects(project_ids: nil, name: nil, name_contains: nil, reference_dataset_id: nil, reference_free: nil,
                         metadata: nil, include_stats: nil, limit: nil, tenant_id: nil)
+        return [] if empty_filter?(project_ids) || empty_filter?(reference_dataset_id)
+        return [] if no_rows?(limit)
+
         params = {}
         params[:id] = Array(project_ids) unless project_ids.nil?
         params[:name] = name unless name.nil?

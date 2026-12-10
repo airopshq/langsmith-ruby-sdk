@@ -119,17 +119,38 @@ RSpec.describe Langsmith::Client::Examples do
       expect(stub).to have_been_requested.once
     end
 
-    it "sends repeated id params for example_ids" do
-      # WebMock normalizes repeated query params, so assert on the connection's own encoding.
-      uri = client.send(:connection).build_url("/api/v1/examples", { dataset: "ds-123", id: %w[ex-1 ex-2] })
+    it "sends repeated id params for example_ids on the wire" do
+      sent = []
+      stub = stub_request(:get, lambda { |uri|
+        sent << uri.query if uri.path == "/api/v1/examples"
+        uri.path == "/api/v1/examples"
+      }).to_return(page(rows))
 
-      expect(uri.query).to eq("dataset=ds-123&id=ex-1&id=ex-2")
+      with_flat_array_query { client.list_examples(dataset_id: "ds-123", example_ids: %w[ex-1 ex-2]) }
+
+      expect(stub).to have_been_requested
+      expect(sent.last).to include("id=ex-1&id=ex-2")
+      expect(sent.last).not_to include("%5B%5D")
     end
 
-    it "sends repeated splits params" do
-      uri = client.send(:connection).build_url("/api/v1/examples", { dataset: "ds-123", splits: %w[train test] })
+    it "sends repeated splits params on the wire" do
+      sent = []
+      stub = stub_request(:get, lambda { |uri|
+        sent << uri.query if uri.path == "/api/v1/examples"
+        uri.path == "/api/v1/examples"
+      }).to_return(page(rows))
 
-      expect(uri.query).to eq("dataset=ds-123&splits=train&splits=test")
+      with_flat_array_query { client.list_examples(dataset_id: "ds-123", splits: %w[train test]) }
+
+      expect(stub).to have_been_requested
+      expect(sent.last).to include("splits=train")
+      expect(sent.last).to include("splits=test")
+    end
+
+    it "returns [] without a request for empty example filters" do
+      expect(client.list_examples(dataset_id: "ds-123", example_ids: [])).to eq([])
+      expect(client.list_examples(dataset_id: "ds-123", splits: [])).to eq([])
+      expect(a_request(:any, /.*/)).not_to have_been_made
     end
 
     it "serializes the metadata filter as JSON" do
@@ -140,6 +161,18 @@ RSpec.describe Langsmith::Client::Examples do
       client.list_examples(dataset_id: "ds-123", metadata: { tenant: "acme" })
 
       expect(stub).to have_been_requested
+    end
+
+    it "sends a frozen non-UTC Time as UTC without mutating it" do
+      as_of = Time.new(2026, 2, 10, 12, 0, 0, "+02:00").freeze
+      stub = stub_request(:get, flat_query("as_of" => "2026-02-10T10:00:00.000000Z", "dataset" => "ds-123",
+                                           "limit" => "100", "offset" => "0"))
+             .to_return(page(rows))
+
+      client.list_examples(dataset_id: "ds-123", as_of: as_of)
+
+      expect(stub).to have_been_requested
+      expect(as_of.utc_offset).to eq(7200)
     end
 
     it "sends as_of as ISO-8601 with microseconds" do
@@ -160,6 +193,15 @@ RSpec.describe Langsmith::Client::Examples do
       client.list_examples(dataset_id: "ds-123", as_of: "latest")
 
       expect(stub).to have_been_requested
+    end
+
+    it "raises APIError when a page is not an Array" do
+      stub_request(:get, examples_url)
+        .with(query: hash_including("dataset" => "ds-123"))
+        .to_return(page({ message: "ok" }))
+
+      expect { client.list_examples(dataset_id: "ds-123") }
+        .to raise_error(Langsmith::Client::APIError, /expected an Array/)
     end
 
     it "raises APIError when a page request fails" do

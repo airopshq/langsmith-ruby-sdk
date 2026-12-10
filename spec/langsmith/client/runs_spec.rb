@@ -131,6 +131,39 @@ RSpec.describe Langsmith::Client::Runs do
       expect(client.list_runs(project_id: session_id, limit: 150).length).to eq(101)
     end
 
+    it "stops when the API returns the same cursor again" do
+      full_page = Array.new(100) { |index| { id: "run-#{index}" } }
+      first = stub_request(:post, runs_url)
+              .with { |request| body_of(request)[:cursor].nil? }
+              .to_return(page(full_page, "cursor-1"))
+      repeated = stub_request(:post, runs_url)
+                 .with { |request| body_of(request)[:cursor] == "cursor-1" }
+                 .to_return(page(full_page, "cursor-1"))
+
+      expect(client.list_runs(project_id: session_id).length).to eq(200)
+      expect(first).to have_been_requested.once
+      expect(repeated).to have_been_requested.once
+    end
+
+    it "returns [] without a request for empty filters" do
+      expect(client.list_runs(run_ids: [])).to eq([])
+      expect(client.list_runs(project_id: [])).to eq([])
+      expect(client.list_runs(reference_example_id: [])).to eq([])
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+
+    it "returns [] for limit 0 without looking the project up" do
+      expect(client.list_runs(project_name: "exp-1", limit: 0)).to eq([])
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+
+    it "raises APIError when the runs query body has no runs" do
+      stub_request(:post, runs_url).to_return(status: 200, body: { cursors: {} }.to_json, headers: json_headers)
+
+      expect { client.list_runs(project_id: session_id) }
+        .to raise_error(Langsmith::Client::APIError, /expected an Array or a "runs" Array/)
+    end
+
     it "stops on an empty page" do
       stub = stub_request(:post, runs_url)
              .with { |request| body_of(request)[:cursor].nil? }

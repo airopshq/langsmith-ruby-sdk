@@ -231,17 +231,19 @@ If one evaluator raises, the others still run. If your example block raises, the
 method names mirror the Python SDK, everything is keyword arguments, and responses are plain hashes with Symbol keys.
 Every method takes `tenant_id:`, which falls back to `Langsmith.configuration.tenant_id` (sent as the `X-Tenant-Id`
 header). The `list_*` methods page through the API internally: `limit: nil` returns everything, `limit: n` at most n.
+An explicitly empty array filter (`run_ids: []`, `example_ids: []`, ...) returns `[]` without a request, as does
+`limit: 0`; a negative `limit:` raises `ArgumentError`.
 
 ```ruby
 client = Langsmith.client
 
 # Read a dataset by id or exact name (APIError 404 when missing), or list matching datasets.
-dataset = client.read_dataset(dataset_name: "brand-kit-regions-v1")
-found = client.list_datasets(dataset_name: "brand-kit-regions-v1").first # nil when missing
-client.list_datasets(dataset_name_contains: "brand-kit", limit: 5)
+dataset = client.read_dataset(dataset_name: "faq-golden-v1")
+found = client.list_datasets(dataset_name: "faq-golden-v1").first # nil when missing
+client.list_datasets(dataset_name_contains: "faq-", limit: 5)
 
 # Create and delete a dataset (metadata lands under extra.metadata).
-created = client.create_dataset(name: "brand-kit-regions-v2", description: "Regions regression set",
+created = client.create_dataset(name: "faq-golden-v2", description: "FAQ regression set",
                                 metadata: { owner: "evals" })
 client.delete_dataset(dataset_id: created[:id])
 ```
@@ -263,9 +265,9 @@ client.read_example(example_id: example[:id])
 An experiment is a project with a `reference_dataset_id`. Look one up by name, then read its runs and feedback:
 
 ```ruby
-experiment = client.read_project(project_name: "final-brand-kit-regions-0ff318ca", include_stats: true)
-experiment[:run_count]      # => 51  (include_stats: true)
-experiment[:feedback_stats] # => { region_accuracy: { ... }, ... }
+experiment = client.read_project(project_name: "qa-baseline-v1-1a2b3c4d", include_stats: true)
+experiment[:run_count]      # => 25  (include_stats: true)
+experiment[:feedback_stats] # => { correctness: { ... }, ... }
 
 root_runs = client.list_runs(project_id: experiment[:id], is_root: true)
 failed = client.list_runs(project_id: experiment[:id], is_root: true, error: true, limit: 1)

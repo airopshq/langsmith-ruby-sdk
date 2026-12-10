@@ -173,17 +173,30 @@ module Langsmith
       tenant_id || Langsmith.configuration.tenant_id
     end
 
-    # Truncate float scores to the 4 decimals LangSmith accepts, normalizing -0.0.
+    # Round float scores to the 4 decimals LangSmith accepts, half to even like the Python SDK.
     def format_score(score)
       return score unless score.is_a?(Float)
 
-      rounded = score.round(4)
+      rounded = score.round(4, half: :even)
       rounded.zero? ? 0.0 : rounded
     end
 
     # Send a Time as ISO-8601 UTC with microsecond precision; pass Strings through.
+    # `getutc` (not `utc`) keeps the caller's Time untouched and works on frozen Times.
     def format_time(value)
-      value.is_a?(Time) ? value.utc.iso8601(6) : value
+      value.is_a?(Time) ? value.getutc.iso8601(6) : value
+    end
+
+    # Filters documented as "String or Array" treat an explicitly empty Array as "match nothing".
+    def empty_filter?(value)
+      value.is_a?(Array) && value.empty?
+    end
+
+    # Guards the overall `limit:`: 0 means "no rows at all", negative values are rejected.
+    def no_rows?(limit)
+      raise ArgumentError, "limit: must not be negative" if limit&.negative?
+
+      limit&.zero?
     end
 
     # Return the first row whose :name matches exactly, or raise a 404 APIError.
@@ -216,6 +229,8 @@ module Langsmith
 
       loop do
         page = get(path, params: params.merge(limit: page_size, offset: start), tenant_id: tenant_id)
+        raise APIError, "Unexpected response from GET #{path}: expected an Array" unless page.is_a?(Array)
+
         rows.concat(page)
         break if page.length < page_size || (limit && rows.length >= limit)
 
@@ -225,7 +240,7 @@ module Langsmith
       limit ? rows.first(limit) : rows
     end
 
-    # Follow `cursors.next` until it runs out, a page is empty, or `limit` is reached.
+    # Follow `cursors.next` until it runs out, stops advancing, a page is empty, or `limit` is reached.
     def paginate_cursor(path, body:, limit:, tenant_id: nil)
       page_size = [limit || MAX_PAGE_SIZE, MAX_PAGE_SIZE].min
       rows = []
@@ -234,20 +249,24 @@ module Langsmith
       loop do
         payload = body.merge(limit: page_size)
         payload[:cursor] = cursor if cursor
-        page, cursor = cursor_page(post(path, payload, tenant_id: tenant_id))
+        page, next_cursor = cursor_page(path, post(path, payload, tenant_id: tenant_id))
         rows.concat(page)
-        break if cursor.nil? || page.empty? || (limit && rows.length >= limit)
+        break if next_cursor.nil? || next_cursor == cursor || page.empty? || (limit && rows.length >= limit)
+
+        cursor = next_cursor
       end
 
       limit ? rows.first(limit) : rows
     end
 
-    # Runs query responses wrap the rows in `{ runs:, cursors: }`; tolerate a bare array.
-    def cursor_page(response)
+    # Runs query responses wrap the rows in `{ runs:, cursors: }`; a bare array is one final page.
+    def cursor_page(path, response)
       return [response, nil] if response.is_a?(Array)
-      return [[], nil] unless response.is_a?(Hash)
 
-      [response[:runs] || [], response.dig(:cursors, :next)]
+      runs = response.is_a?(Hash) ? response[:runs] : nil
+      return [runs, response.dig(:cursors, :next)] if runs.is_a?(Array)
+
+      raise APIError, "Unexpected response from POST #{path}: expected an Array or a \"runs\" Array"
     end
 
     # Read-only POSTs are safe to replay on 429/5xx; every other POST/PATCH is not.

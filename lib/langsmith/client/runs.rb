@@ -29,6 +29,8 @@ module Langsmith
                     parent_run_id: nil, run_ids: nil, is_root: nil, error: nil, filter: nil, trace_filter: nil,
                     tree_filter: nil, start_time: nil, select: nil, limit: nil, tenant_id: nil)
         raise ArgumentError, "Provide project_id: or project_name:, not both" if project_id && project_name
+        return [] if empty_filter?(run_ids) || empty_filter?(project_id) || empty_filter?(reference_example_id)
+        return [] if no_rows?(limit)
 
         tenant_id = resolve_tenant_id(tenant_id)
         # `compact` drops unset filters but keeps `false` (e.g. is_root: false, error: false).

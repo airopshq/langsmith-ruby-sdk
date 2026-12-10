@@ -41,11 +41,30 @@ RSpec.describe Langsmith::Client::Feedback do
       expect(result.first).to eq(id: "fb-1", run_id: "run-1", key: "correctness", score: 0.5)
     end
 
-    it "sends repeated run params for run_ids" do
-      # WebMock normalizes repeated query params, so assert on the connection's own encoding.
-      uri = client.send(:connection).build_url("/api/v1/feedback", { run: %w[run-1 run-2] })
+    it "sends repeated run params for run_ids on the wire" do
+      sent = []
+      stub = stub_request(:get, lambda { |uri|
+        sent << uri.query if uri.path == "/api/v1/feedback"
+        uri.path == "/api/v1/feedback"
+      }).to_return(page(rows))
 
-      expect(uri.query).to eq("run=run-1&run=run-2")
+      with_flat_array_query { client.list_feedback(run_ids: %w[run-1 run-2]) }
+
+      expect(stub).to have_been_requested
+      expect(sent.last).to include("run=run-1&run=run-2")
+      expect(sent.last).not_to include("%5B%5D")
+    end
+
+    it "returns [] without a request for empty filters" do
+      expect(client.list_feedback(run_ids: [])).to eq([])
+      expect(client.list_feedback(feedback_key: [])).to eq([])
+      expect(client.list_feedback(feedback_source_type: [])).to eq([])
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+
+    it "returns [] without a request for limit 0" do
+      expect(client.list_feedback(run_ids: "run-1", limit: 0)).to eq([])
+      expect(a_request(:any, /.*/)).not_to have_been_made
     end
 
     it "pages through the results until a short page" do

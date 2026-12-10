@@ -29,20 +29,20 @@ RSpec.describe Langsmith::Client::Projects do
 
   describe "#list_projects" do
     let(:projects) do
-      [{ id: "session-1", name: "final-brand-kit-regions-abc", reference_dataset_id: "ds-1", run_count: 51 }]
+      [{ id: "session-1", name: "qa-baseline-v1-1a2b3c4d", reference_dataset_id: "ds-1", run_count: 25 }]
     end
 
     it "requests the session list with the filters" do
       stub = stub_request(:get, flat_query("include_stats" => "true", "limit" => "100", "name" => "exp",
-                                           "name_contains" => "brand", "offset" => "0",
+                                           "name_contains" => "qa", "offset" => "0",
                                            "reference_dataset" => "ds-1"))
              .to_return(status: 200, body: projects.to_json, headers: json_headers)
 
-      result = client.list_projects(name: "exp", name_contains: "brand", reference_dataset_id: "ds-1",
+      result = client.list_projects(name: "exp", name_contains: "qa", reference_dataset_id: "ds-1",
                                     include_stats: true)
 
       expect(stub).to have_been_requested
-      expect(result.first).to include(id: "session-1", run_count: 51)
+      expect(result.first).to include(id: "session-1", run_count: 25)
     end
 
     it "sends false for reference_free" do
@@ -63,11 +63,24 @@ RSpec.describe Langsmith::Client::Projects do
       expect(stub).to have_been_requested
     end
 
-    it "sends repeated id params for project_ids" do
-      # WebMock normalizes repeated query params, so assert on the connection's own encoding.
-      uri = client.send(:connection).build_url("/api/v1/sessions", { id: %w[s-1 s-2] })
+    it "sends repeated id params for project_ids on the wire" do
+      sent = []
+      stub = stub_request(:get, lambda { |uri|
+        sent << uri.query if uri.path == "/api/v1/sessions"
+        uri.path == "/api/v1/sessions"
+      }).to_return(status: 200, body: projects.to_json, headers: json_headers)
 
-      expect(uri.query).to eq("id=s-1&id=s-2")
+      with_flat_array_query { client.list_projects(project_ids: %w[s-1 s-2]) }
+
+      expect(stub).to have_been_requested
+      expect(sent.last).to include("id=s-1&id=s-2")
+      expect(sent.last).not_to include("%5B%5D")
+    end
+
+    it "returns [] without a request for empty project filters" do
+      expect(client.list_projects(project_ids: [])).to eq([])
+      expect(client.list_projects(reference_dataset_id: [])).to eq([])
+      expect(a_request(:any, /.*/)).not_to have_been_made
     end
 
     it "includes the tenant_id header" do

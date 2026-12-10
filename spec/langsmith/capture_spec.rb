@@ -337,6 +337,7 @@ RSpec.describe Langsmith::Capture do
     end
 
     it "captures runs continued from HTTP headers" do
+      Langsmith.configuration.tenant_id = "configured-tenant"
       headers = { "langsmith-trace" => remote_dotted_order, "baggage" => "langsmith-project=header-project" }
 
       runs = Langsmith.capture_runs do
@@ -349,7 +350,7 @@ RSpec.describe Langsmith::Capture do
       expect(child.parent_run_id).to eq(remote_parent_id)
       expect(child.trace_id).to eq(remote_root_id)
       expect(child.session_name).to eq("header-project")
-      expect(child.tenant_id).to be_nil
+      expect(child.tenant_id).to eq("configured-tenant")
     end
 
     it "never sends continued runs to the network" do

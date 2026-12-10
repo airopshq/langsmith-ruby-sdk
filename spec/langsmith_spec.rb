@@ -414,6 +414,7 @@ RSpec.describe Langsmith do
       end
 
       it "links a child run using the project from baggage" do
+        described_class.configuration.tenant_id = nil
         child = nil
 
         described_class.with_parent(headers) { described_class.trace("child") { child = described_class.current_run } }

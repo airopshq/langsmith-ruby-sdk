@@ -610,6 +610,7 @@ RSpec.describe Langsmith::Run do
     end
 
     it "omits nil values and survives a JSON round trip" do
+      Langsmith.configuration.tenant_id = nil
       context = described_class.new(name: "test_run").to_context
 
       expect(context).not_to have_key("tenant_id")
@@ -652,6 +653,9 @@ RSpec.describe Langsmith::Run do
   end
 
   describe "#to_headers" do
+    # Pin the project so baggage assertions do not depend on LANGSMITH_PROJECT.
+    before { Langsmith.configuration.project = "default" }
+
     it "returns the distributed tracing headers" do
       run = described_class.new(name: "test_run")
       headers = run.to_headers

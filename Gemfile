@@ -9,6 +9,7 @@ gem "connection_pool", "~> 2.5"
 gem "public_suffix", "~> 6.0"
 
 group :development, :test do
+  gem "minitest", "~> 5.0"
   gem "rake", "~> 13.0"
   gem "rspec", "~> 3.0"
   gem "rubocop", "~> 1.0"

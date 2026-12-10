@@ -141,6 +141,9 @@ are root traces; inside an existing trace they stay children of the current run.
 `Langsmith.current_run` returns the `RemoteParent` inside the block and `Langsmith.tracing?` is `true`, even before
 a trace starts.
 
+To test code that calls `with_parent`, wrap it in [`Langsmith.capture_runs`](#testing): continued runs are captured
+in memory like any other trace and are never posted.
+
 ### Over HTTP
 
 Send the headers produced by `to_headers` with the request. On the receiving side, pass the Rack env, a plain header

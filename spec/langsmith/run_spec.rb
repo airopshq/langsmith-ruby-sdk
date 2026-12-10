@@ -597,6 +597,83 @@ RSpec.describe Langsmith::Run do
     end
   end
 
+  describe "#to_context" do
+    it "returns the identifiers needed to continue the trace" do
+      run = described_class.new(name: "test_run")
+      context = run.to_context
+
+      expect(context["id"]).to eq(run.id)
+      expect(context["trace_id"]).to eq(run.id)
+      expect(context["dotted_order"]).to eq(run.dotted_order)
+      expect(context["session_name"]).to eq(Langsmith.configuration.project)
+      expect(context.keys).to all(be_a(String))
+    end
+
+    it "omits nil values and survives a JSON round trip" do
+      context = described_class.new(name: "test_run").to_context
+
+      expect(context).not_to have_key("tenant_id")
+      expect(context).not_to have_key("session_id")
+      expect(JSON.parse(JSON.generate(context))).to eq(context)
+    end
+
+    it "includes tenant_id from configuration" do
+      Langsmith.configure { |config| config.tenant_id = "tenant-1" }
+
+      expect(described_class.new(name: "test_run").to_context["tenant_id"]).to eq("tenant-1")
+    end
+
+    it "includes session_id when set" do
+      run = described_class.new(name: "test_run", session_id: "session-1")
+
+      expect(run.to_context["session_id"]).to eq("session-1")
+    end
+  end
+
+  describe "#to_headers" do
+    it "returns the distributed tracing headers" do
+      run = described_class.new(name: "test_run")
+      headers = run.to_headers
+
+      expect(headers["langsmith-trace"]).to eq(run.dotted_order)
+      expect(headers["baggage"]).to eq("langsmith-project=#{Langsmith.configuration.project}")
+    end
+
+    it "matches the Python SDK baggage format byte for byte" do
+      Langsmith.configure { |config| config.project = "my project/α+β" }
+      run = described_class.new(name: "test_run", metadata: { "k" => "v w", "n" => 1 }, tags: ["a b", "c,d"])
+
+      expect(run.to_headers["baggage"]).to eq(
+        "langsmith-metadata=%7B%22k%22%3A%22v%20w%22%2C%22n%22%3A1%7D," \
+        "langsmith-tags=a%20b%2Cc%2Cd,langsmith-project=my%20project/%CE%B1%2B%CE%B2"
+      )
+    end
+
+    it "omits metadata and tags when they are empty" do
+      run = described_class.new(name: "test_run")
+
+      expect(run.to_headers["baggage"]).to eq("langsmith-project=default")
+    end
+
+    it "includes tags before the project" do
+      run = described_class.new(name: "test_run", tags: %w[b a])
+
+      expect(run.to_headers["baggage"]).to eq("langsmith-tags=b%2Ca,langsmith-project=default")
+    end
+
+    it "round-trips through Langsmith.with_parent" do
+      run = described_class.new(name: "test_run", metadata: { k: "v" }, tags: ["t"])
+      child = nil
+
+      Langsmith.with_parent(run.to_headers) { child = Langsmith::RunTree.new(name: "child").run }
+
+      expect(child.parent_run_id).to eq(run.id)
+      expect(child.trace_id).to eq(run.trace_id)
+      expect(child.session_name).to eq(run.session_name)
+      expect(child.dotted_order).to start_with("#{run.dotted_order}.")
+    end
+  end
+
   describe "#to_update_h" do
     it "excludes reference_example_id" do
       run = described_class.new(name: "test_run", reference_example_id: "example-uuid-123")

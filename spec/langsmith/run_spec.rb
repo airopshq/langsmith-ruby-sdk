@@ -251,6 +251,14 @@ RSpec.describe Langsmith::Run do
       expect(usage[:input_token_details]).to eq({ cache_read: 2 })
     end
 
+    it "omits pre-existing detail hashes that normalize to empty" do
+      run.extra[:metadata] = { usage_metadata: { input_token_details: { audio: nil } } }
+      run.set_token_usage(input_cost: 0.1)
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage).to eq({ input_cost: 0.1 })
+    end
+
     it "stores nothing for a no-argument call on a fresh run" do
       expect(run.set_token_usage).to be_nil
       expect(run.extra).to eq({})
@@ -329,6 +337,32 @@ RSpec.describe Langsmith::Run do
       stored = run.extra.dig(:metadata, :usage_metadata, :input_token_details)
       expect(stored).to eq({ cache_read: 3 })
       expect(stored).not_to be(details)
+    end
+
+    it "deep copies nested values from caller-supplied detail hashes" do
+      details = { x: { a: 1 } }
+      run.set_token_usage(input_cost_details: details)
+      details[:x][:a] = 99
+
+      stored = run.extra.dig(:metadata, :usage_metadata, :input_cost_details)
+      expect(stored[:x][:a]).to eq(1)
+    end
+
+    it "does not share nested values with a previously stored hash" do
+      run.set_token_usage(input_cost_details: { x: { a: 1 } })
+      previous = run.extra.dig(:metadata, :usage_metadata, :input_cost_details)
+      run.set_token_usage(total_cost: 0.2)
+
+      current = run.extra.dig(:metadata, :usage_metadata, :input_cost_details)
+      previous[:x][:a] = 99
+      expect(current[:x][:a]).to eq(1)
+    end
+
+    it "fills in a missing total from directly written token counts" do
+      run.extra[:metadata] = { usage_metadata: { input_tokens: 7 } }
+      run.set_token_usage(input_cost: 0.1)
+
+      expect(run.extra.dig(:metadata, :usage_metadata)[:total_tokens]).to eq(7)
     end
 
     it "serializes details and costs in to_h" do

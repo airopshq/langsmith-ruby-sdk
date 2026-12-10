@@ -62,6 +62,7 @@ module Langsmith
     end
 
     # Copies an existing hash with symbol keys and without nil entries.
+    # Detail hashes that normalize to empty are omitted entirely.
     #
     # @api private
     def normalize(existing)
@@ -71,18 +72,38 @@ module Langsmith
         next if value.nil?
 
         sym = to_symbol(key)
-        result[sym] = DETAIL_KEYS.include?(sym) ? symbolize_hash(value) : value
+        if DETAIL_KEYS.include?(sym)
+          detail = symbolize_hash(value)
+          result[sym] = detail unless detail.is_a?(Hash) && detail.empty?
+        else
+          result[sym] = deep_dup(value)
+        end
       end
     end
 
-    # Copies a detail hash with symbol keys, dropping nil entries.
+    # Copies a detail hash with symbol keys and deep-copied values, dropping nil entries.
     #
     # @api private
     def symbolize_hash(value)
       return value unless value.is_a?(Hash)
 
       value.each_with_object({}) do |(key, entry), result|
-        result[to_symbol(key)] = entry unless entry.nil?
+        result[to_symbol(key)] = deep_dup(entry) unless entry.nil?
+      end
+    end
+
+    # Recursively copies Hash/Array values so later mutation by the caller or of a
+    # previously stored hash cannot change the stored usage metadata.
+    #
+    # @api private
+    def deep_dup(value)
+      case value
+      when Hash
+        value.transform_values { |entry| deep_dup(entry) }
+      when Array
+        value.map { |entry| deep_dup(entry) }
+      else
+        value
       end
     end
 

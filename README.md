@@ -200,7 +200,13 @@ Langsmith.trace("openai_call", run_type: "llm") do |run|
     },
     input_cost: 0.0025,
     output_cost: 0.0100,
-    total_cost: 0.0125
+    total_cost: 0.0125,
+    input_cost_details: {
+      cache_read: 0.0005
+    },
+    output_cost_details: {
+      reasoning: 0.0010
+    }
   )
 
   response.dig("choices", 0, "message", "content")
@@ -211,10 +217,14 @@ Rules:
 
 - Calls merge: previously recorded values are kept unless the new call sets them.
 - A `nil` keyword means "not given" and leaves the existing value untouched.
-- `total_tokens` is computed from the merged `input_tokens` + `output_tokens` when not given; an explicit
-  `total_tokens:` always wins.
-- Costs (`input_cost`, `output_cost`, `total_cost`) are passed through as given, never computed.
-- Detail hashes merge key by key; `nil` entries inside them are ignored.
+- `total_tokens`: an explicit value wins. A call that gives `input_tokens:` or `output_tokens:` recomputes
+  `total_tokens` from the merged counts; a call that gives neither keeps the stored total, filling it in only when
+  it is missing but counts are known.
+- Costs (`input_cost`, `output_cost`, `total_cost`) are passed through as given; the SDK never derives them. When
+  `total_cost` is omitted, the LangSmith server computes it from `input_cost` + `output_cost` (it does not split a
+  total into per-side costs).
+- Detail hashes (`input_token_details`, `output_token_details`, `input_cost_details`, `output_cost_details`) merge
+  key by key; `nil` entries inside them are ignored.
 
 ## Evaluations (Datasets + Experiments)
 

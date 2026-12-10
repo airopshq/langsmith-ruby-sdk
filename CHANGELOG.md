@@ -68,7 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `APIError` instead of `TypeError` or a silently empty result.
 - `Run#set_token_usage` now merges into `extra.metadata.usage_metadata` instead of replacing it, so details and costs
   written directly or by an earlier call are no longer wiped. A call with no token counts no longer writes
-  `total_tokens: 0`, and `total_tokens` is recomputed from the merged input/output counts when not given.
+  `total_tokens: 0`. An explicit `total_tokens:` wins; a call with input/output counts recomputes `total_tokens` from
+  the merged counts, and a call with neither keeps the stored total (filling it in only when missing but counts are
+  known). Empty detail hashes are no longer written, and nested detail values are deep-copied.
 
 ## [0.4.1] - 2026-11-10
 

@@ -186,9 +186,10 @@ module Langsmith
     # - Calls merge: previously stored values are kept unless this call sets them.
     # - Detail hashes are merged key by key; nil entries inside them are ignored.
     # - A nil keyword means "not given" and leaves any existing value untouched.
-    # - total_tokens defaults to the merged input_tokens + output_tokens when this call
-    #   provides either count; an explicit total_tokens always wins.
-    # - Costs are stored as given and never derived from the other cost values.
+    # - An explicit total_tokens always wins. Otherwise, a call providing input_tokens or
+    #   output_tokens recomputes total_tokens from the merged counts; a call providing neither
+    #   keeps the stored total, filling it in only when missing but counts are known.
+    # - Costs are stored as given; the SDK never derives them from other cost values.
     #
     # @param input_tokens [Integer, nil] number of input/prompt tokens
     # @param output_tokens [Integer, nil] number of output/completion tokens

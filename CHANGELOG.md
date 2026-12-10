@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An explicitly empty array filter (for example `run_ids: []` or `example_ids: []`) returns `[]` without a request, and
   `limit: 0` does the same; a negative `limit:` raises `ArgumentError`.
 - Array query parameters are sent as repeated parameters (`id=a&id=b`), which is what the LangSmith API expects.
+- `Langsmith.capture_runs`, which traces through the real `RunTree` path into an in-memory batch processor
+  (`Langsmith::InMemoryBatchProcessor`) and returns the live runs in start order. It works without an API key, never
+  touches the network or the real processor, supports nesting and threads, and needs no stubbing of `Langsmith.trace`.
+- `require "langsmith/testing"` with `Langsmith::Testing::RSpec` (`langsmith_runs`, around every example) and
+  `Langsmith::Testing::Minitest` (`langsmith_runs`, captured from `before_setup` to `after_teardown`).
 
 ### Fixed
 

@@ -278,6 +278,97 @@ feedback = client.list_feedback(run_ids: root_runs.map { |run| run[:id] }, feedb
 `read_dataset` and `read_project` raise `Langsmith::Client::APIError` with `status_code == 404` when the id or exact
 name does not exist; their `list_*` counterparts return `[]`.
 
+## Testing
+
+`Langsmith.capture_runs` captures every run traced inside the block in memory and returns them as live
+`Langsmith::Run` objects. It uses the real tracing path (`Langsmith.trace` → `RunTree`), so parenting, `trace_id`,
+`dotted_order`, project and tenant inheritance are exactly what they are in production. Nothing is sent over the
+network, even when real tracing is configured, and no real `BatchProcessor` is created or touched. It works with
+tracing disabled and without an API key.
+
+```ruby
+runs = Langsmith.capture_runs do
+  Langsmith.trace("parent", run_type: "chain") do
+    Langsmith.trace("child", run_type: "llm") { "answer" }
+  end
+end
+
+runs.map(&:name)                 # => ["parent", "child"]  (start order: parent before child)
+parent, child = runs
+child.parent_run_id == parent.id # => true
+child.trace_id == parent.id      # => true
+child.outputs                    # => { result: "answer" }
+
+# Runs are live objects, so they show their final state.
+parent.finished?                 # => true
+parent.end_time                  # => 2026-... (set when the block returned)
+parent.metadata                  # => {} (anything added with run.add_metadata is merged here)
+```
+
+The returned array is ordered by start time (parents before children, siblings in start order). Because the runs are
+the same objects the tracer mutates, `end_time`, `outputs`, `error`, metadata and tags reflect their final values for
+every run that finished inside the block.
+
+Captures are process-wide: runs from any thread go to the active capture while the block runs, so join your threads
+inside the block. Two captures running in different threads also see each other's runs; this is a test helper, not
+something to use in production. A run that ends after the block returns is returned unfinished and its end goes to
+whatever processor is active at that point. Captures nest, too: an inner `capture_runs` returns only its own runs,
+while every enclosing capture also receives them.
+
+Exceptions from the block propagate. To test an error path, rescue the error inside the block so the run is still
+recorded:
+
+```ruby
+runs = Langsmith.capture_runs do
+  Langsmith.trace("risky") { raise "boom" }
+rescue RuntimeError
+  nil
+end
+
+runs.first.error # => "RuntimeError: boom\n..."  (or just match with include("boom"))
+```
+
+`Langsmith.flush` and `Langsmith.shutdown` are no-ops inside the block and captured runs are kept. After the block,
+`tracing_enabled?`, `batch_processor` and `configuration` are exactly what they were before the capture.
+
+### RSpec and Minitest helpers
+
+`require "langsmith/testing"` adds optional integrations. It does not require RSpec or Minitest itself.
+
+For RSpec, include the helper in an example group (or globally, optionally scoped to `:langsmith` metadata). Each
+example runs inside a capture and `langsmith_runs` returns the runs captured so far:
+
+```ruby
+require "langsmith/testing"
+
+RSpec.configure { |config| config.include Langsmith::Testing::RSpec, :langsmith }
+
+RSpec.describe "my feature", :langsmith do
+  it "traces the operation" do
+    MyFeature.call
+
+    expect(langsmith_runs.map(&:name)).to eq(["my_feature"])
+  end
+end
+```
+
+For Minitest, include the helper in your test class. The capture starts in `before_setup` and stops in
+`after_teardown`, even when the test fails:
+
+```ruby
+require "langsmith/testing"
+
+class MyFeatureTest < Minitest::Test
+  include Langsmith::Testing::Minitest
+
+  def test_traces_the_operation
+    MyFeature.call
+
+    assert_equal ["my_feature"], langsmith_runs.map(&:name)
+  end
+end
+```
+
 ## Examples
 
 See [`examples/LLM_TRACING.md`](examples/LLM_TRACING.md) for comprehensive examples including:

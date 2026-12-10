@@ -22,7 +22,7 @@ module Langsmith
     )
       # Observe the context exactly once: the stale guard must not flip between
       # reads, otherwise a child could get the parent id but a new trace id.
-      state = Context.current_state
+      state = Context::Engine.effective_state
       current = state.stack.last
       eval_ctx = state.evaluation&.context
       effective_parent_id = parent_run_id || current&.id
@@ -151,7 +151,7 @@ module Langsmith
     def register_evaluation_root_run(effective_parent_id, state)
       return unless effective_parent_id.nil? && state.evaluation
 
-      Context.register_evaluation_root_run(@run.id, @run.tenant_id, state: state)
+      Context::Engine.register_evaluation_root_run(@run.id, @run.tenant_id, state: state)
     end
 
     # Sanitize block results to prevent circular references.

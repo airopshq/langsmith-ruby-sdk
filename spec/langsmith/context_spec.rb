@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "timeout"
+
 RSpec.describe Langsmith::Context do
   before do
     described_class.clear!
@@ -575,6 +577,15 @@ RSpec.describe Langsmith::Context do
           expect(snapshot.inspect).not_to include("EvaluationScope")
         end
       end
+
+      it "stores only the stack and evaluation scope" do
+        described_class.with_evaluation(experiment_id: "exp", example_id: "ex") do
+          described_class.push(Langsmith::Run.new(name: "root"))
+          snapshot = described_class.capture
+
+          expect(snapshot.instance_variables).to contain_exactly(:@stack, :@evaluation)
+        end
+      end
     end
 
     describe "single context observation" do
@@ -613,9 +624,52 @@ RSpec.describe Langsmith::Context do
 
         expect(fiber.resume).to be_nil
       end
+
+      it "does not adopt an inherited prefix when popping without a matching push" do
+        skip "requires Fiber[] storage" unless native_fiber_storage?
+
+        first = Langsmith::Run.new(name: "first")
+        described_class.push(first)
+        described_class.push(Langsmith::Run.new(name: "second"))
+        snapshot = described_class.capture
+
+        described_class.with(snapshot) do
+          fiber = Fiber.new do
+            described_class.pop
+            Fiber.yield
+            described_class.current_run
+          end
+          fiber.resume
+          first.finish
+
+          expect(fiber.resume).to be_nil
+        end
+      end
+
+      it "keeps multi-level push and pop balanced in an inherited fiber" do
+        skip "requires Fiber[] storage" unless native_fiber_storage?
+
+        first = Langsmith::Run.new(name: "first")
+        second = Langsmith::Run.new(name: "second")
+        described_class.push(first)
+        tops = []
+        fiber = Fiber.new do
+          described_class.push(second)
+          tops << described_class.current_run
+          described_class.pop
+          described_class.current_run
+        end
+
+        expect(fiber.resume).to eq(first)
+        expect(tops).to eq([second])
+      end
     end
 
     describe "atomic evaluation root run" do
+      def bounded_pop(queue, seconds = 5)
+        Timeout.timeout(seconds) { queue.pop }
+      end
+
       def register_two_roots_interleaved
         tenant_read = Queue.new
         finish_a = Queue.new
@@ -624,7 +678,7 @@ RSpec.describe Langsmith::Context do
           if kwargs[:tenant_id] == "tenant-a"
             allow(run).to receive(:tenant_id).and_wrap_original do |reader|
               tenant_read << true
-              finish_a.pop
+              bounded_pop(finish_a)
               reader.call
             end
           end
@@ -635,7 +689,7 @@ RSpec.describe Langsmith::Context do
         thread_a = Thread.new do
           described_class.with(snapshot) { Langsmith::RunTree.new(name: "a", tenant_id: "tenant-a") }
         end
-        tenant_read.pop
+        bounded_pop(tenant_read)
         tree_b = Thread.new do
           described_class.with(snapshot) { Langsmith::RunTree.new(name: "b", tenant_id: "tenant-b") }
         end.value
@@ -643,11 +697,15 @@ RSpec.describe Langsmith::Context do
         [thread_a.value, tree_b]
       end
 
+      it "bounds cross-thread waits" do
+        expect { bounded_pop(Queue.new, 0.01) }.to raise_error(Timeout::Error)
+      end
+
       it "stores the root run id and tenant as one pair" do
         described_class.with_evaluation(experiment_id: "exp", example_id: "ex") do
-          described_class.register_evaluation_root_run("run-1", "tenant-1")
+          Langsmith::Context::Engine.register_evaluation_root_run("run-1", "tenant-1")
 
-          expect(described_class.evaluation_root_run).to eq(%w[run-1 tenant-1])
+          expect(Langsmith::Context::Engine.evaluation_root_run).to eq(%w[run-1 tenant-1])
           expect(described_class.evaluation_root_run_id).to eq("run-1")
           expect(described_class.evaluation_root_run_tenant_id).to eq("tenant-1")
         end
@@ -660,6 +718,53 @@ RSpec.describe Langsmith::Context do
 
           expect([[tree_a.run.id, "tenant-a"], [tree_b.run.id, "tenant-b"]]).to include(pair)
         end
+      end
+    end
+
+    describe "evaluation id isolation" do
+      it "does not share mutable evaluation id strings" do
+        experiment_id = +"exp"
+        example_id = +"example"
+
+        described_class.with_evaluation(experiment_id: experiment_id, example_id: example_id) do
+          snapshot = described_class.capture
+          experiment_id.replace("wrong-exp")
+          example_id.replace("wrong-example")
+          context = described_class.evaluation_context
+
+          expect(context[:experiment_id]).to eq("exp")
+          expect(context[:example_id]).to eq("example")
+          expect(context.values).to all(be_frozen)
+          expect { context[:example_id].replace("child") }.to raise_error(FrozenError)
+          expect do
+            described_class.with(snapshot) { described_class.evaluation_context[:example_id].replace("child") }
+          end.to raise_error(FrozenError)
+        end
+      end
+
+      it "does not share mutable root run id strings" do
+        described_class.with_evaluation(experiment_id: "exp", example_id: "ex") do
+          run_id = +"run-1"
+          tenant_id = +"tenant-1"
+          Langsmith::Context::Engine.register_evaluation_root_run(run_id, tenant_id)
+          run_id.replace("wrong-run")
+          tenant_id.replace("wrong-tenant")
+          pair = Langsmith::Context::Engine.evaluation_root_run
+
+          expect(pair).to eq(%w[run-1 tenant-1])
+          expect(pair).to all(be_frozen)
+          expect { pair.last.replace("child") }.to raise_error(FrozenError)
+          expect(described_class.evaluation_root_run_id).to eq("run-1")
+          expect(described_class.evaluation_root_run_tenant_id).to eq("tenant-1")
+        end
+      end
+    end
+
+    describe "internal surface" do
+      it "does not expose raw context state from Langsmith::Context" do
+        expect(described_class).not_to respond_to(:current_state)
+        expect(described_class).not_to respond_to(:register_evaluation_root_run)
+        expect(described_class).not_to respond_to(:evaluation_root_run)
       end
     end
 

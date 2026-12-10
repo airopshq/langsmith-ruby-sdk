@@ -70,18 +70,19 @@ module Langsmith
     #
     # @api private
     class Snapshot
-      def initialize(state:)
-        @state = state
+      def initialize(stack:, evaluation:)
+        @stack = stack
+        @evaluation = evaluation
         freeze
       end
 
       def inspect
-        "#<#{self.class.name} stack_size=#{@state.stack.size}>"
+        "#<#{self.class.name} stack_size=#{@stack.size}>"
       end
 
       private
 
-      attr_reader :state
+      attr_reader :stack, :evaluation
     end
 
     # Per-example evaluation scope. Shared by every fiber/thread that inherits
@@ -93,7 +94,7 @@ module Langsmith
       attr_reader :context
 
       def initialize(experiment_id:, example_id:)
-        @context = { experiment_id: experiment_id, example_id: example_id }.freeze
+        @context = { experiment_id: freeze_id(experiment_id), example_id: freeze_id(example_id) }.freeze
         @mutex = Mutex.new
         @root_run = nil
         @closed = false
@@ -101,7 +102,7 @@ module Langsmith
 
       # Atomically stores the root run id and tenant pair.
       def register_root_run(run_id, tenant_id)
-        @mutex.synchronize { @root_run = [run_id, tenant_id].freeze }
+        @mutex.synchronize { @root_run = [freeze_id(run_id), freeze_id(tenant_id)].freeze }
       end
 
       # Atomically returns the frozen [run_id, tenant_id] pair, or nil.
@@ -116,7 +117,7 @@ module Langsmith
       def root_run_id=(run_id)
         @mutex.synchronize do
           tenant_id = @root_run&.last
-          @root_run = [run_id, tenant_id].freeze
+          @root_run = [freeze_id(run_id), tenant_id].freeze
         end
       end
 
@@ -127,7 +128,7 @@ module Langsmith
       def root_run_tenant_id=(tenant_id)
         @mutex.synchronize do
           run_id = @root_run&.first
-          @root_run = [run_id, tenant_id].freeze
+          @root_run = [run_id, freeze_id(tenant_id)].freeze
         end
       end
 
@@ -137,6 +138,14 @@ module Langsmith
 
       def closed?
         @closed
+      end
+
+      private
+
+      # Ids are often Strings. Store a frozen copy so a caller cannot mutate the
+      # shared evaluation state through its own argument or a returned value.
+      def freeze_id(value)
+        value.is_a?(String) ? value.dup.freeze : value
       end
     end
 
@@ -159,6 +168,18 @@ module Langsmith
 
           write_state(empty_state)
           empty_state
+        end
+
+        # Registers the root run ID and tenant as one atomic pair on the
+        # evaluation scope observed in `state`. No-op outside an evaluation.
+        def register_evaluation_root_run(run_id, tenant_id, state: effective_state)
+          state.evaluation&.register_root_run(run_id, tenant_id)
+        end
+
+        # Returns the frozen [run_id, tenant_id] pair from one observation of
+        # `state`, or nil.
+        def evaluation_root_run(state: effective_state)
+          state.evaluation&.root_run
         end
 
         def empty_state
@@ -191,24 +212,6 @@ module Langsmith
     # Internal singleton helpers kept here so the public module stays small.
     # @api private
     class << self
-      # Observes the effective context exactly once. Used internally (RunTree)
-      # so every inherited field comes from the same observation.
-      def current_state
-        Engine.effective_state
-      end
-
-      # Registers the root run ID and tenant for the current evaluation example
-      # as one atomic pair. No-op outside an evaluation.
-      def register_evaluation_root_run(run_id, tenant_id, state: Engine.effective_state)
-        state.evaluation&.register_root_run(run_id, tenant_id)
-      end
-
-      # Returns the frozen [run_id, tenant_id] pair for the current evaluation
-      # example in one atomic observation, or nil.
-      def evaluation_root_run(state: Engine.effective_state)
-        state.evaluation&.root_run
-      end
-
       # Runs the block with an empty context and restores the previous context
       # afterwards. Used to create internal threads that must not inherit the
       # caller's trace (batch processor).

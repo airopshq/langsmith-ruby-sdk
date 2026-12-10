@@ -175,7 +175,7 @@ RSpec.describe Langsmith::Evaluation::ExperimentRunner do
 
   describe "evaluator support" do
     before do
-      allow(Langsmith::Context).to receive(:evaluation_root_run).and_return(["run-abc", nil])
+      allow(Langsmith::Context::Engine).to receive(:evaluation_root_run).and_return(["run-abc", nil])
       allow(client).to receive(:read_run)
         .and_return({ id: "run-abc", inputs: { q: "hi" }, outputs: { a: "bye" }, total_tokens: 10 })
       allow(client).to receive(:create_feedback)
@@ -275,7 +275,7 @@ RSpec.describe Langsmith::Evaluation::ExperimentRunner do
     end
 
     it "uses evaluation root run tenant for read_run and feedback" do
-      allow(Langsmith::Context).to receive(:evaluation_root_run).and_return(%w[run-abc run-tenant])
+      allow(Langsmith::Context::Engine).to receive(:evaluation_root_run).and_return(%w[run-abc run-tenant])
 
       run_with_evaluators({ metric: ->(**_kwargs) { 1.0 } })
 
@@ -302,7 +302,7 @@ RSpec.describe Langsmith::Evaluation::ExperimentRunner do
     end
 
     it "reads the root run id and tenant from one atomic observation" do
-      allow(Langsmith::Context).to receive(:evaluation_root_run).and_return(%w[run-b tenant-b])
+      allow(Langsmith::Context::Engine).to receive(:evaluation_root_run).and_return(%w[run-b tenant-b])
       allow(Langsmith::Context).to receive(:evaluation_root_run_id).and_return("run-a")
       allow(Langsmith::Context).to receive(:evaluation_root_run_tenant_id).and_return("tenant-a")
 

@@ -413,13 +413,13 @@ RSpec.describe Langsmith::RunTree do
     end
 
     it "registers the root run through the atomic internal API" do
-      allow(Langsmith::Context).to receive(:register_evaluation_root_run)
+      allow(Langsmith::Context::Engine).to receive(:register_evaluation_root_run)
 
       Langsmith::Context.with_evaluation(experiment_id: "exp-1", example_id: "ex-1") do
         described_class.new(name: "root_run", tenant_id: "tenant-123")
       end
 
-      expect(Langsmith::Context).to have_received(:register_evaluation_root_run)
+      expect(Langsmith::Context::Engine).to have_received(:register_evaluation_root_run)
         .with(kind_of(String), "tenant-123", state: kind_of(Langsmith::Context::State))
     end
 

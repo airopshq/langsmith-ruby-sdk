@@ -54,8 +54,10 @@ module Langsmith
         if preceding && preceding.stack == state.stack[0...-1] && preceding.evaluation.equal?(state.evaluation)
           Engine.write_state(preceding)
         else
+          # Keep the owner: a context inherited from another fiber must not be
+          # adopted just because this fiber popped it without pushing first.
           Engine.write_state(
-            State.new(stack: state.stack[0...-1], owner: Fiber.current, evaluation: state.evaluation)
+            State.new(stack: state.stack[0...-1], owner: state.owner, evaluation: state.evaluation)
           )
         end
         state.stack.last
@@ -73,7 +75,6 @@ module Langsmith
       # Clear the entire run stack and evaluation context (useful for testing)
       def clear!
         Engine.write_state(Engine.empty_state)
-        nil
       end
 
       # Check if there's an active trace context
@@ -96,7 +97,8 @@ module Langsmith
       #
       # @return [Snapshot]
       def capture
-        Snapshot.new(state: Engine.effective_state)
+        state = Engine.effective_state
+        Snapshot.new(stack: state.stack, evaluation: state.evaluation)
       end
 
       # Install a captured snapshot for the duration of the block in the
@@ -110,10 +112,11 @@ module Langsmith
         raise ArgumentError, "expected a Langsmith::Context::Snapshot, got #{snapshot.class}" unless valid
         raise ArgumentError, "no block given to Langsmith::Context.with" unless block_given?
 
-        captured = snapshot.send(:state)
+        stack = snapshot.send(:stack)
+        evaluation = snapshot.send(:evaluation)
         previous = Engine.effective_state
         Engine.write_state(
-          State.new(stack: captured.stack, owner: Fiber.current, evaluation: captured.evaluation)
+          State.new(stack: stack, owner: Fiber.current, evaluation: evaluation)
         )
         yield
       ensure

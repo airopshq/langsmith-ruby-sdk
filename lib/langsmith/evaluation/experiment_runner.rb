@@ -64,7 +64,7 @@ module Langsmith
             outputs = @block.call(example)
             # Read the id and tenant as one pair so they always come from the
             # same root run, even if child threads registered concurrently.
-            run_id, run_tenant_id = Context.evaluation_root_run
+            run_id, run_tenant_id = Context::Engine.evaluation_root_run
           end
         rescue StandardError => e
           return { example_id: example[:id], run_id: nil, status: :error, error: e.message, feedback: nil }

@@ -135,7 +135,9 @@ end
 ```
 
 `with_parent` yields the parsed `Langsmith::RemoteParent` (or `nil` when there is no parent), returns the block's
-value, and restores the previous context stack when the block returns or raises. Inside the block,
+value, and restores the previous context stack when the block returns or raises. When there is nothing to continue,
+the block runs with the current context unchanged and receives `nil`: outside any trace, traces started inside it
+are root traces; inside an existing trace they stay children of the current run. Inside the block,
 `Langsmith.current_run` returns the `RemoteParent` and `Langsmith.tracing?` is `true`, even before a trace starts.
 
 ### Over HTTP
@@ -155,15 +157,17 @@ class LangsmithMiddleware
   end
 end
 
-# ActionDispatch/Rails: request.env is a Rack env, so it works the same way.
-Langsmith.with_parent(request.env) { @app.call(env) }
+# Rails controller: request.env is a Rack env
+around_action { |_controller, action| Langsmith.with_parent(request.env) { action.call } }
 
 # If you only have a headers object, pass an explicit header hash: depending on
 # the Rails version, request.headers.to_h returns filtered or renamed keys.
-Langsmith.with_parent(
-  "langsmith-trace" => request.headers["langsmith-trace"],
-  "baggage" => request.headers["baggage"]
-) { @app.call(env) }
+around_action do |_controller, action|
+  Langsmith.with_parent(
+    "langsmith-trace" => request.headers["langsmith-trace"],
+    "baggage" => request.headers["baggage"]
+  ) { action.call }
+end
 ```
 
 Header names are matched case-insensitively (`"Langsmith-Trace"`, `"LANGSMITH-TRACE"`, `"HTTP_LANGSMITH_TRACE"`),
@@ -187,9 +191,9 @@ headers = run_tree.to_headers()  # {"langsmith-trace": ..., "baggage": ...}
 
 | Input | Behaviour |
 | --- | --- |
-| `nil`, `{}`, or a Hash with no LangSmith keys | No parent. The block runs and traces inside it are root traces. |
-| A context hash from `to_context` (String or Symbol keys) | Validated strictly. A missing or malformed `dotted_order`, an `id` / `trace_id` that does not match it, or a non-String `tenant_id` / `session_name` / `session_id` raises `ArgumentError` before the block runs. |
-| A header hash (contains `langsmith-trace`, any case, Rack env included) | Untrusted, so it never raises: a blank value means no parent, a malformed one logs `[Langsmith] Ignoring invalid langsmith-trace header` and the block runs without a parent. |
+| `nil`, `{}`, or a Hash with no LangSmith keys | No parent. The block receives `nil` and the current context is unchanged: outside a trace, traces inside it are root traces; inside an existing trace they stay children of the current run. |
+| A context hash from `to_context` (String or Symbol keys) | Validated strictly. A missing or malformed `dotted_order`, an `id` / `trace_id` that does not match it, a non-String `tenant_id` / `session_name` / `session_id`, or a String field that is not valid UTF-8 raises `ArgumentError` before the block runs. |
+| A header hash (contains `langsmith-trace`, any case, Rack env included) | Untrusted, so it never raises: a blank value means no parent, a malformed one logs `[Langsmith] Ignoring invalid langsmith-trace header` and the block runs without a new parent (the current context is unchanged). |
 | Anything else (a JSON String, an Array, a `Run`, ...) | `ArgumentError`; parse a serialized context with `JSON.parse` first. |
 
 Unknown keys are ignored so the formats can evolve.
@@ -201,7 +205,8 @@ Unknown keys are ignored so the formats can evolve.
 - **Tenant**: the context hash carries `tenant_id`. Headers do not (the Python format has none), so children use the
   `tenant_id:` passed to `Langsmith.trace` inside the block, or else `Langsmith.configuration.tenant_id`.
 - **Experiment session**: the context hash carries `session_id`, so children of an evaluation run stay in that
-  experiment. Headers carry no `session_id`. An active evaluation context always wins over the parent's session.
+  experiment. Headers carry no `session_id`. A non-nil evaluation `experiment_id` wins; otherwise the parent run's
+  `session_id` is used.
 - **Metadata and tags**: the `langsmith-metadata` and `langsmith-tags` baggage items are not applied to child runs.
   This SDK does not copy a parent's metadata or tags to children, in-process or across processes.
 

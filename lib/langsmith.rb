@@ -132,14 +132,16 @@ module Langsmith
     # `context` may be:
     # - a context hash from {Run#to_context} (String or Symbol keys). It is
     #   validated strictly and raises `ArgumentError` before the block runs when
-    #   `dotted_order` is missing or malformed, or when `id` / `trace_id` do not
-    #   match it.
+    #   `dotted_order` is missing or malformed, when `id` / `trace_id` do not
+    #   match it, or when a String field is not valid UTF-8.
     # - an HTTP header hash from {Run#to_headers}, including Rack env names such
     #   as `"HTTP_LANGSMITH_TRACE"`. Headers are untrusted, so invalid values
-    #   never raise: the block then runs as a root trace (a malformed
-    #   `langsmith-trace` emits a single warning).
-    # - `nil`, an empty Hash, or a Hash without LangSmith keys: no parent, the
-    #   block runs and traces inside it are root traces.
+    #   never raise: the block runs with the current context unchanged (a
+    #   malformed `langsmith-trace` emits a single warning).
+    # - `nil`, an empty Hash, or a Hash without LangSmith keys: no parent. The
+    #   block receives nil and the current context is unchanged, so outside a
+    #   trace the traces inside it are root traces, while inside an existing
+    #   trace they stay children of the current run.
     #
     # Parsing always happens before the block runs, whether or not tracing is
     # enabled. Inside the block, {current_run} returns the {RemoteParent} and

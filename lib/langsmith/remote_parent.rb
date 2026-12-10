@@ -78,12 +78,12 @@ module Langsmith
     # @param tenant_id [String, nil] tenant the trace belongs to
     # @param session_id [String, nil] experiment session ID
     def initialize(id:, trace_id:, dotted_order:, session_name: nil, tenant_id: nil, session_id: nil)
-      @id = id
-      @trace_id = trace_id
-      @dotted_order = dotted_order
-      @session_name = session_name
-      @tenant_id = tenant_id
-      @session_id = session_id
+      @id = immutable_string(id)
+      @trace_id = immutable_string(trace_id)
+      @dotted_order = immutable_string(dotted_order)
+      @session_name = immutable_string(session_name)
+      @tenant_id = immutable_string(tenant_id)
+      @session_id = immutable_string(session_id)
       freeze
     end
 
@@ -106,6 +106,13 @@ module Langsmith
       self.class.headers_for(dotted_order: dotted_order, project: session_name)
     end
 
+    private
+
+    # Copies the string so a caller cannot mutate a frozen parent through it.
+    def immutable_string(value)
+      value.nil? ? nil : value.to_s.dup.freeze
+    end
+
     class << self
       # Builds a RemoteParent from a context hash or a set of HTTP headers.
       #
@@ -125,6 +132,7 @@ module Langsmith
 
       # Builds the context hash for an object that responds to the trace readers.
       #
+      # @api private
       # @param source [#id, #trace_id, #dotted_order, #session_name, #tenant_id, #session_id]
       # @return [Hash{String => String}]
       def context_for(source)
@@ -140,6 +148,7 @@ module Langsmith
 
       # Builds distributed-tracing headers (Python SDK format).
       #
+      # @api private
       # @param dotted_order [String] the current run's dotted order
       # @param project [String, nil] the project name
       # @param metadata [Hash, nil] user metadata (emitted when non-empty)
@@ -151,6 +160,8 @@ module Langsmith
           BAGGAGE_HEADER => baggage_for(project: project, metadata: metadata, tags: tags)
         }
       end
+
+      private
 
       # Builds the baggage value the way the Python SDK does.
       #
@@ -171,12 +182,15 @@ module Langsmith
 
       # Percent-encodes a UTF-8 string like Python `urllib.parse.quote` with `safe="/"`.
       #
-      # Keeps `A-Z a-z 0-9 _ . - ~ /`, encodes every other byte as upper-case `%XX`.
+      # Keeps `A-Z a-z 0-9 _ . - ~ /` and encodes every other byte as upper-case
+      # `%XX`. Values are transcoded to UTF-8 first; invalid bytes become U+FFFD
+      # (or their raw bytes when the encoding cannot be converted), so exporting
+      # headers never raises.
       #
       # @param value [String]
       # @return [String]
       def percent_encode(value)
-        value.to_s.dup.force_encoding(Encoding::UTF_8).each_byte.map do |byte|
+        utf8_string(value).each_byte.map do |byte|
           UNRESERVED_BYTES.include?(byte) ? byte.chr : format("%%%02X", byte)
         end.join
       end
@@ -189,11 +203,22 @@ module Langsmith
       # @param value [String]
       # @return [String, nil] nil when the result is not valid UTF-8
       def percent_decode(value)
-        decoded = percent_decode_bytes(value.to_s.b).pack("C*").force_encoding(Encoding::UTF_8)
+        decoded = value.to_s.b.gsub(/%(\h\h)/n) { Regexp.last_match(1).hex.chr }.force_encoding(Encoding::UTF_8)
         decoded.valid_encoding? ? decoded : nil
       end
 
-      private
+      def utf8_string(value)
+        string = value.to_s
+        if string.encoding == Encoding::UTF_8
+          string.valid_encoding? ? string : string.scrub
+        elsif string.encoding == Encoding::BINARY
+          string.dup.force_encoding(Encoding::UTF_8).scrub
+        else
+          string.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+        end
+      rescue Encoding::UndefinedConversionError, Encoding::InvalidByteSequenceError, Encoding::ConverterNotFoundError
+        string.b.force_encoding(Encoding::UTF_8).scrub
+      end
 
       def from_context(hash)
         raw = context_value(hash, "dotted_order")
@@ -263,7 +288,31 @@ module Langsmith
         return nil if value.nil?
         raise ArgumentError, "Langsmith.with_parent context #{name} must be a String or nil" unless value.is_a?(String)
 
-        value.empty? ? nil : value
+        normalized = transcode_utf8(value)
+        raise ArgumentError, "Langsmith.with_parent context #{name} is not valid UTF-8" if normalized.nil?
+
+        normalized.empty? ? nil : normalized
+      end
+
+      # Turns a String into valid UTF-8: transcodes other encodings, relabels a
+      # binary String when its bytes are already UTF-8.
+      #
+      # @return [String, nil] nil when the value cannot be represented as UTF-8
+      def transcode_utf8(value)
+        if value.encoding == Encoding::UTF_8
+          value.valid_encoding? ? value : nil
+        elsif value.encoding == Encoding::BINARY
+          relabel_utf8(value)
+        else
+          value.encode(Encoding::UTF_8)
+        end
+      rescue Encoding::UndefinedConversionError, Encoding::InvalidByteSequenceError, Encoding::ConverterNotFoundError
+        relabel_utf8(value)
+      end
+
+      def relabel_utf8(value)
+        relabeled = value.dup.force_encoding(Encoding::UTF_8)
+        relabeled.valid_encoding? ? relabeled : nil
       end
 
       # Parses a dotted order without ever raising on untrusted bytes.
@@ -313,8 +362,13 @@ module Langsmith
 
       # Normalizes a header name: Rack env names ("HTTP_LANGSMITH_TRACE") work
       # as well as regular header names in any case ("Langsmith-Trace").
+      #
+      # Works on a binary copy and ignores keys that are not String/Symbol, so
+      # untrusted or odd header hashes never raise.
       def normalize_header_name(key)
-        name = key.to_s.downcase.tr("_", "-")
+        return nil unless key.is_a?(String) || key.is_a?(Symbol)
+
+        name = key.to_s.b.downcase.tr("_", "-")
         name.start_with?("http-") ? name.delete_prefix("http-") : name
       end
 
@@ -328,43 +382,9 @@ module Langsmith
           next unless key&.strip == PROJECT_BAGGAGE_KEY && value
 
           decoded = percent_decode(value.strip)
-          return decoded if decoded
+          return decoded if decoded && !decoded.strip.empty?
         end
         nil
-      end
-
-      def percent_decode_bytes(value)
-        bytes = []
-        index = 0
-        size = value.bytesize
-
-        while index < size
-          high = nil
-          low = nil
-          if value.getbyte(index) == 37 && index + 2 < size
-            high = hex_value(value.getbyte(index + 1))
-            low = hex_value(value.getbyte(index + 2))
-          end
-
-          if high && low
-            bytes << ((high << 4) | low)
-            index += 3
-          else
-            bytes << value.getbyte(index)
-            index += 1
-          end
-        end
-
-        bytes
-      end
-
-      # @return [Integer, nil] the hex value of an ASCII hex byte
-      def hex_value(byte)
-        case byte
-        when 48..57 then byte - 48
-        when 65..70 then byte - 55
-        when 97..102 then byte - 87
-        end
       end
 
       def not_a_hash_message(input)

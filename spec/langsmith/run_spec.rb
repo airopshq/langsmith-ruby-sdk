@@ -597,6 +597,144 @@ RSpec.describe Langsmith::Run do
     end
   end
 
+  describe "#to_context" do
+    it "returns the identifiers needed to continue the trace" do
+      run = described_class.new(name: "test_run")
+      context = run.to_context
+
+      expect(context["id"]).to eq(run.id)
+      expect(context["trace_id"]).to eq(run.id)
+      expect(context["dotted_order"]).to eq(run.dotted_order)
+      expect(context["session_name"]).to eq(Langsmith.configuration.project)
+      expect(context.keys).to all(be_a(String))
+    end
+
+    it "omits nil values and survives a JSON round trip" do
+      Langsmith.configuration.tenant_id = nil
+      context = described_class.new(name: "test_run").to_context
+
+      expect(context).not_to have_key("tenant_id")
+      expect(context).not_to have_key("session_id")
+      expect(JSON.parse(JSON.generate(context))).to eq(context)
+    end
+
+    it "includes tenant_id from configuration" do
+      Langsmith.configure { |config| config.tenant_id = "tenant-1" }
+
+      expect(described_class.new(name: "test_run").to_context["tenant_id"]).to eq("tenant-1")
+    end
+
+    it "includes session_id when set" do
+      run = described_class.new(name: "test_run", session_id: "session-1")
+
+      expect(run.to_context["session_id"]).to eq("session-1")
+    end
+
+    it "transcodes a non-UTF-8 session_name so the context survives JSON" do
+      Langsmith.configure { |config| config.project = String.new("caf\xE9").force_encoding(Encoding::ISO_8859_1) }
+      context = described_class.new(name: "test_run").to_context
+
+      expect(context["session_name"]).to eq("café")
+      expect(context["session_name"].encoding).to eq(Encoding::UTF_8)
+      expect(JSON.parse(JSON.generate(context))).to eq(context)
+    end
+
+    it "raises for a tenant_id that cannot be represented as UTF-8" do
+      Langsmith.configure { |config| config.tenant_id = "\xFF".b }
+
+      expect { described_class.new(name: "test_run").to_context }.to raise_error(ArgumentError, /tenant_id/)
+    end
+
+    it "raises for a session_name that is not valid UTF-8" do
+      Langsmith.configure { |config| config.project = String.new("a\xFF").force_encoding(Encoding::UTF_8) }
+
+      expect { described_class.new(name: "test_run").to_context }.to raise_error(ArgumentError, /session_name/)
+    end
+  end
+
+  describe "#to_headers" do
+    # Pin the project so baggage assertions do not depend on LANGSMITH_PROJECT.
+    before { Langsmith.configuration.project = "default" }
+
+    it "returns the distributed tracing headers" do
+      run = described_class.new(name: "test_run")
+      headers = run.to_headers
+
+      expect(headers["langsmith-trace"]).to eq(run.dotted_order)
+      expect(headers["baggage"]).to eq("langsmith-project=#{Langsmith.configuration.project}")
+    end
+
+    it "matches the Python SDK baggage format byte for byte" do
+      Langsmith.configure { |config| config.project = "my project/α+β" }
+      run = described_class.new(name: "test_run", metadata: { "k" => "v w", "n" => 1 }, tags: ["a b", "c,d"])
+
+      expect(run.to_headers["baggage"]).to eq(
+        "langsmith-metadata=%7B%22k%22%3A%22v%20w%22%2C%22n%22%3A1%7D," \
+        "langsmith-tags=a%20b%2Cc%2Cd,langsmith-project=my%20project/%CE%B1%2B%CE%B2"
+      )
+    end
+
+    it "omits metadata and tags when they are empty" do
+      run = described_class.new(name: "test_run")
+
+      expect(run.to_headers["baggage"]).to eq("langsmith-project=default")
+    end
+
+    it "transcodes a non-UTF-8 project before percent-encoding it" do
+      Langsmith.configure { |config| config.project = String.new("caf\xE9").force_encoding(Encoding::ISO_8859_1) }
+      run = described_class.new(name: "test_run")
+
+      expect(run.to_headers["baggage"]).to eq("langsmith-project=caf%C3%A9")
+    end
+
+    it "never raises for a project with invalid bytes" do
+      Langsmith.configure { |config| config.project = "a\xFF".b }
+      run = described_class.new(name: "test_run")
+
+      expect(run.to_headers["baggage"]).to start_with("langsmith-project=a")
+    end
+
+    it "includes tags before the project" do
+      run = described_class.new(name: "test_run", tags: %w[b a])
+
+      expect(run.to_headers["baggage"]).to eq("langsmith-tags=b%2Ca,langsmith-project=default")
+    end
+
+    it "scrubs invalid bytes in tags" do
+      run = described_class.new(name: "test_run", tags: [String.new("a\xFF").force_encoding(Encoding::UTF_8)])
+
+      expect(run.to_headers["baggage"]).to eq("langsmith-tags=a%EF%BF%BD,langsmith-project=default")
+    end
+
+    it "joins tags in incompatible encodings" do
+      tags = [
+        String.new("caf\xE9").force_encoding(Encoding::ISO_8859_1),
+        "café"
+      ]
+
+      expect(described_class.new(name: "test_run", tags: tags).to_headers["baggage"])
+        .to eq("langsmith-tags=caf%C3%A9%2Ccaf%C3%A9,langsmith-project=default")
+    end
+
+    it "omits metadata that cannot be serialized" do
+      run = described_class.new(name: "test_run", metadata: { "k" => "\xFF".b }, tags: ["t"])
+
+      expect(run.to_headers["baggage"]).to eq("langsmith-tags=t,langsmith-project=default")
+    end
+
+    it "round-trips through Langsmith.with_parent" do
+      run = described_class.new(name: "test_run", metadata: { k: "v" }, tags: ["t"])
+      child = nil
+
+      Langsmith.with_parent(run.to_headers) { child = Langsmith::RunTree.new(name: "child").run }
+
+      expect(child.parent_run_id).to eq(run.id)
+      expect(child.trace_id).to eq(run.trace_id)
+      expect(child.session_name).to eq(run.session_name)
+      expect(child.dotted_order).to start_with("#{run.dotted_order}.")
+    end
+  end
+
   describe "#to_update_h" do
     it "excludes reference_example_id" do
       run = described_class.new(name: "test_run", reference_example_id: "example-uuid-123")

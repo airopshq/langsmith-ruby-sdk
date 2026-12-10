@@ -4,6 +4,7 @@ require_relative "langsmith/version"
 require_relative "langsmith/errors"
 require_relative "langsmith/configuration"
 require_relative "langsmith/run"
+require_relative "langsmith/remote_parent"
 require_relative "langsmith/context"
 require_relative "langsmith/client"
 require_relative "langsmith/batch_processor"
@@ -118,6 +119,86 @@ module Langsmith
       )
 
       run_tree.execute(&block)
+    end
+
+    # Continue a trace that started in another process.
+    #
+    # Parse `context` into a {RemoteParent} and make it the current parent for
+    # the duration of the block, so traces started inside the block become
+    # children of the remote run (same trace ID, dotted-order prefix, project,
+    # tenant and experiment session). The previous context stack is restored
+    # when the block returns or raises.
+    #
+    # `context` may be:
+    # - a context hash from {Run#to_context} (String or Symbol keys). It is
+    #   validated strictly and raises `ArgumentError` before the block runs when
+    #   `dotted_order` is missing or malformed, when `id` / `trace_id` do not
+    #   match it, or when a String field is not valid UTF-8.
+    # - an HTTP header hash from {Run#to_headers}, including Rack env names such
+    #   as `"HTTP_LANGSMITH_TRACE"`. Headers are untrusted, so invalid values
+    #   never raise: the block runs with the current context unchanged (a
+    #   malformed `langsmith-trace` emits a single warning).
+    # - `nil`, an empty Hash, or a Hash without LangSmith keys: no parent. The
+    #   block receives nil and the current context is unchanged, so outside a
+    #   trace the traces inside it are root traces, while inside an existing
+    #   trace they stay children of the current run.
+    #
+    # Parsing always happens before the block runs, whether or not tracing is
+    # enabled. When a parent was parsed, {current_run} returns the
+    # {RemoteParent} inside the block and {tracing?} is true, even before a
+    # trace starts.
+    #
+    # @param context [Hash, nil] context hash or HTTP headers
+    #
+    # @example Continue a trace passed as a Sidekiq JSON argument
+    #   # Process A
+    #   Langsmith.trace("request") { MyJob.perform_async(Langsmith.current_run.to_context) }
+    #
+    #   # Process B (Sidekiq worker)
+    #   class MyJob
+    #     include Sidekiq::Job
+    #
+    #     def perform(context)
+    #       Langsmith.with_parent(context) do |parent|
+    #         Langsmith.trace("job", inputs: { parent: parent&.id }) do
+    #           do_work
+    #         end
+    #       end
+    #       Langsmith.flush
+    #     end
+    #   end
+    #
+    # @example Continue a trace across an HTTP call
+    #   # Process A
+    #   headers = Langsmith.current_run.to_headers
+    #   Net::HTTP.get_response(URI(url), headers) # add your other headers too
+    #
+    #   # Process B, Rack middleware
+    #   class LangsmithMiddleware
+    #     def initialize(app)
+    #       @app = app
+    #     end
+    #
+    #     def call(env)
+    #       Langsmith.with_parent(env) { @app.call(env) }
+    #     end
+    #   end
+    #
+    #   # Or with an explicit header hash
+    #   Langsmith.with_parent("langsmith-trace" => env["HTTP_LANGSMITH_TRACE"],
+    #                         "baggage" => env["HTTP_BAGGAGE"]) { @app.call(env) }
+    #
+    # @yield [RemoteParent, nil] the remote parent, or nil when there is none
+    # @return [Object] the block's return value
+    # @raise [ArgumentError] if no block is given, `context` is not a Hash, or a
+    #   context hash is invalid
+    def with_parent(context, &block)
+      raise ArgumentError, "Langsmith.with_parent requires a block" unless block
+
+      parent = RemoteParent.from(context)
+      return block.call(nil) if parent.nil?
+
+      Context.with_run(parent) { block.call(parent) }
     end
 
     # Flush all pending traces (blocking).

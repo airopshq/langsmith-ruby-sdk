@@ -36,6 +36,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `embedding` run type: `Langsmith.trace(..., run_type: "embedding")` and
   `Run.new(name: "embed", run_type: "embedding")` no longer raise `ArgumentError`. `Run::VALID_RUN_TYPES` now matches
   LangSmith's `RunTypeEnum`.
+- `Run#to_context` returns a JSON-safe hash (String keys, nil values removed) with the `id`, `trace_id`,
+  `dotted_order` and `session_name` needed to continue a trace in another process, plus `tenant_id` and `session_id`
+  when set.
+- `Run#to_headers` returns the Python SDK's distributed-tracing headers (`langsmith-trace` and a `baggage` value
+  with percent-encoded `langsmith-metadata`, `langsmith-tags` and `langsmith-project` items, byte-compatible with
+  `urllib.parse.quote` with `safe="/"`).
+- `Langsmith.with_parent(context) { ... }` continues a trace from a `to_context` hash, a `to_headers` header hash
+  (Rack env included, header names case-insensitive) or `nil`, and yields a `Langsmith::RemoteParent` that children
+  started inside the block inherit from. When there is no parent to continue it yields `nil` and leaves the current
+  context unchanged.
+- `Langsmith::RemoteParent`, a frozen read-only stand-in for a run in another process, with `.from` (strict for
+  context hashes, lenient for untrusted headers), `#to_context` and `#to_headers`.
 
 ### Changed
 
@@ -47,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environment variable cannot express `nil`). This is a behavior change: when the cap is reached the SDK drops
   buffered entries to stay under it (entries still in the queue go first), which is not necessarily the oldest run. A
   traced run normally adds two entries (a create and an update).
+- Runs now inherit their parent's `session_id`, so a child created with `Langsmith.with_parent` from an evaluation
+  run's `to_context` stays in that experiment. A non-nil evaluation `experiment_id` still wins over the parent's
+  session.
 
 ### Fixed
 

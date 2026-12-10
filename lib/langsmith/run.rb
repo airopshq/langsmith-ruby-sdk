@@ -5,6 +5,8 @@ require "time"
 require "json"
 require_relative "usage_metadata"
 
+require_relative "remote_parent"
+
 module Langsmith
   # Represents a single trace run/span in LangSmith.
   # All run types (chain, llm, tool, etc.) use this same class with different run_type values.
@@ -318,6 +320,29 @@ module Langsmith
         tags: tags.empty? ? nil : tags,
         **(metadata.empty? ? {} : { metadata: })
       }.compact
+    end
+
+    # Returns the minimal context needed to continue this trace in another process.
+    #
+    # The hash uses String keys, drops nil values, and is JSON-safe:
+    # `JSON.parse(JSON.generate(run.to_context)) == run.to_context`. Pass it to
+    # {Langsmith.with_parent} in the other process.
+    #
+    # @return [Hash{String => String}] `id`, `trace_id`, `dotted_order`, `session_name`,
+    #   plus `tenant_id` and `session_id` when set
+    def to_context
+      RemoteParent.context_for(self)
+    end
+
+    # Returns distributed-tracing headers in the Python SDK format.
+    #
+    # @example
+    #   run.to_headers
+    #   # => { "langsmith-trace" => "2026...uuid", "baggage" => "langsmith-project=my-project" }
+    #
+    # @return [Hash{String => String}] `"langsmith-trace"` and `"baggage"`
+    def to_headers
+      RemoteParent.headers_for(dotted_order: dotted_order, project: session_name, metadata: metadata, tags: tags)
     end
 
     # Convert to JSON string.

@@ -30,7 +30,7 @@ module Langsmith
 
       # Inject evaluation context: session_id on ALL runs, reference_example_id only on root runs.
       eval_ctx = Context.evaluation_context
-      effective_session_id = eval_ctx&.dig(:experiment_id)
+      effective_session_id = eval_ctx&.dig(:experiment_id) || Context.current_run&.session_id
       effective_ref_example_id = eval_ctx&.dig(:example_id) unless effective_parent_id
 
       @run = Run.new(

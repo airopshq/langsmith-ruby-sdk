@@ -194,6 +194,26 @@ RSpec.describe Langsmith::RunTree do
       expect(run_tree.run.session_id).to be_nil
     end
 
+    it "inherits session_id from the parent run when not evaluating" do
+      parent_run = Langsmith::Run.new(name: "parent", session_id: "session-1")
+      Langsmith::Context.push(parent_run)
+
+      run_tree = described_class.new(name: "child_run")
+
+      expect(run_tree.run.session_id).to eq("session-1")
+    end
+
+    it "prefers the evaluation experiment id over the parent session_id" do
+      parent_run = Langsmith::Run.new(name: "parent", session_id: "session-1")
+      Langsmith::Context.push(parent_run)
+
+      Langsmith::Context.with_evaluation(experiment_id: "exp-1", example_id: "ex-1") do
+        run_tree = described_class.new(name: "child_run")
+
+        expect(run_tree.run.session_id).to eq("exp-1")
+      end
+    end
+
     it "registers root run ID and tenant in evaluation context when creating a root run" do
       Langsmith::Context.with_evaluation(experiment_id: "exp-1", example_id: "ex-1") do
         run_tree = described_class.new(name: "root_run", tenant_id: "tenant-123")

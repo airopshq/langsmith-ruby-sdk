@@ -287,4 +287,79 @@ RSpec.describe Langsmith::Capture do
       expect(Langsmith.tracing_enabled?).to be false
     end
   end
+
+  describe "Langsmith.with_parent inside a capture" do
+    let(:remote_root_id) { "0193b1a2-0000-7000-8000-000000000001" }
+    let(:remote_parent_id) { "0193b1a2-0000-7000-8000-000000000002" }
+    let(:remote_dotted_order) do
+      "20261210T120000123456Z#{remote_root_id}.20261210T120001123456Z#{remote_parent_id}"
+    end
+    let(:remote_context) do
+      {
+        "id" => remote_parent_id,
+        "trace_id" => remote_root_id,
+        "dotted_order" => remote_dotted_order,
+        "session_name" => "remote-project",
+        "tenant_id" => "remote-tenant"
+      }
+    end
+
+    # Continues a trace from a JSON-round-tripped context hash, the way a
+    # Sidekiq job receives it, with a child and a grandchild trace.
+    def capture_continued_runs
+      Langsmith.capture_runs do
+        Langsmith.with_parent(JSON.parse(JSON.generate(remote_context))) do
+          Langsmith.trace("child") { Langsmith.trace("grandchild") { 1 } }
+        end
+      end
+    end
+
+    it "captures continued runs and links them to the remote parent" do
+      runs = capture_continued_runs
+      child = runs.find { |run| run.name == "child" }
+
+      expect(runs.map(&:name)).to eq(%w[child grandchild])
+      expect(runs).to all(be_a(Langsmith::Run))
+      expect(child.parent_run_id).to eq(remote_parent_id)
+      expect(child.trace_id).to eq(remote_root_id)
+      expect(child.dotted_order).to start_with("#{remote_dotted_order}.")
+      expect(child.session_name).to eq("remote-project")
+    end
+
+    it "inherits the remote tenant and links the grandchild to the child" do
+      runs = capture_continued_runs
+      child, grandchild = runs
+
+      expect(child.tenant_id).to eq("remote-tenant")
+      expect(grandchild.parent_run_id).to eq(child.id)
+      expect(grandchild.dotted_order).to start_with("#{child.dotted_order}.")
+      expect(grandchild.trace_id).to eq(remote_root_id)
+    end
+
+    it "captures runs continued from HTTP headers" do
+      Langsmith.configuration.tenant_id = "configured-tenant"
+      headers = { "langsmith-trace" => remote_dotted_order, "baggage" => "langsmith-project=header-project" }
+
+      runs = Langsmith.capture_runs do
+        Langsmith.with_parent(headers) { Langsmith.trace("child") { 1 } }
+      end
+      child = runs.first
+
+      expect(runs.map(&:name)).to eq(["child"])
+      expect(runs).to all(be_a(Langsmith::Run))
+      expect(child.parent_run_id).to eq(remote_parent_id)
+      expect(child.trace_id).to eq(remote_root_id)
+      expect(child.session_name).to eq("header-project")
+      expect(child.tenant_id).to eq("configured-tenant")
+    end
+
+    it "never sends continued runs to the network" do
+      Langsmith.configuration.api_key = "ls_test_key"
+      Langsmith.configuration.tracing_enabled = true
+
+      capture_continued_runs
+
+      expect(a_request(:any, /.*/)).not_to have_been_made
+    end
+  end
 end

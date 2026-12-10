@@ -15,6 +15,9 @@ module Langsmith
   #   # LANGSMITH_TRACING=true
   #   # LANGSMITH_PROJECT=my-project
   class Configuration
+    # Default maximum buffered run entries when LANGSMITH_MAX_PENDING_ENTRIES is unset.
+    DEFAULT_MAX_PENDING_ENTRIES = 10_000
+
     # @return [String, nil] LangSmith API key (required for tracing)
     attr_accessor :api_key
 
@@ -42,7 +45,8 @@ module Langsmith
     # @return [String, nil] Tenant ID for multi-tenant scenarios
     attr_accessor :tenant_id
 
-    # @return [Integer, nil] Maximum buffered run entries (queue + pending); nil means unlimited
+    # @return [Integer, nil] Maximum buffered run entries (queue + pending).
+    #   Defaults to DEFAULT_MAX_PENDING_ENTRIES; nil means unlimited.
     attr_accessor :max_pending_entries
 
     def initialize
@@ -55,7 +59,7 @@ module Langsmith
       @timeout = ENV.fetch("LANGSMITH_TIMEOUT", 10).to_i
       @max_retries = ENV.fetch("LANGSMITH_MAX_RETRIES", 3).to_i
       @tenant_id = ENV.fetch("LANGSMITH_TENANT_ID", nil)
-      @max_pending_entries = ENV.fetch("LANGSMITH_MAX_PENDING_ENTRIES", nil)&.to_i
+      @max_pending_entries = ENV.fetch("LANGSMITH_MAX_PENDING_ENTRIES", DEFAULT_MAX_PENDING_ENTRIES)&.to_i
     end
 
     # Returns whether tracing is enabled in configuration.

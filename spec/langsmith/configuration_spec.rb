@@ -30,6 +30,25 @@ RSpec.describe Langsmith::Configuration do
     it "sets default tracing_enabled to false" do
       expect(config.tracing_enabled).to be false
     end
+
+    it "sets default max_pending_entries to 10_000" do
+      ClimateControl.modify(LANGSMITH_MAX_PENDING_ENTRIES: nil) do
+        expect(described_class.new.max_pending_entries).to eq(10_000)
+      end
+    end
+
+    it "reads max_pending_entries from LANGSMITH_MAX_PENDING_ENTRIES" do
+      ClimateControl.modify(LANGSMITH_MAX_PENDING_ENTRIES: "250") do
+        expect(described_class.new.max_pending_entries).to eq(250)
+      end
+    end
+
+    it "allows max_pending_entries to be disabled with nil" do
+      disabled_config = described_class.new
+      disabled_config.max_pending_entries = nil
+
+      expect(disabled_config.max_pending_entries).to be_nil
+    end
   end
 
   describe "#tracing_enabled?" do

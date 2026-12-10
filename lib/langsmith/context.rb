@@ -35,19 +35,29 @@ module Langsmith
 
       # Push a run onto the context stack
       def push(run)
-        state = Engine.effective_state
-        Engine.write_state(State.new(stack: state.stack + [run], owner: Fiber.current, evaluation: state.evaluation))
+        previous = Engine.effective_state
+        Engine.write_state(
+          State.new(stack: previous.stack + [run], owner: Fiber.current, evaluation: previous.evaluation,
+                    previous: previous)
+        )
         run
       end
 
       # Pop a run from the context stack. Returns nil when the stack is empty.
+      # A matching pop restores the exact previous State (including its owner),
+      # so a balanced push/pop cannot adopt an inherited context.
       def pop
         state = Engine.effective_state
         return nil if state.stack.empty?
 
-        Engine.write_state(
-          State.new(stack: state.stack[0...-1], owner: Fiber.current, evaluation: state.evaluation)
-        )
+        preceding = state.previous
+        if preceding && preceding.stack == state.stack[0...-1] && preceding.evaluation.equal?(state.evaluation)
+          Engine.write_state(preceding)
+        else
+          Engine.write_state(
+            State.new(stack: state.stack[0...-1], owner: Fiber.current, evaluation: state.evaluation)
+          )
+        end
         state.stack.last
       end
 
@@ -82,12 +92,11 @@ module Langsmith
       end
 
       # Captures the current context into an immutable snapshot that can be
-      # handed to another thread or fiber.
+      # handed to another thread or fiber. The snapshot is opaque.
       #
       # @return [Snapshot]
       def capture
-        state = Engine.effective_state
-        Snapshot.new(stack: state.stack, evaluation: state.evaluation)
+        Snapshot.new(state: Engine.effective_state)
       end
 
       # Install a captured snapshot for the duration of the block in the
@@ -101,8 +110,11 @@ module Langsmith
         raise ArgumentError, "expected a Langsmith::Context::Snapshot, got #{snapshot.class}" unless valid
         raise ArgumentError, "no block given to Langsmith::Context.with" unless block_given?
 
+        captured = snapshot.send(:state)
         previous = Engine.effective_state
-        Engine.write_state(State.new(stack: snapshot.stack, owner: Fiber.current, evaluation: snapshot.evaluation))
+        Engine.write_state(
+          State.new(stack: captured.stack, owner: Fiber.current, evaluation: captured.evaluation)
+        )
         yield
       ensure
         Engine.write_state(previous) if previous
@@ -163,19 +175,6 @@ module Langsmith
           Engine.write_state(previous)
           scope.close!
         end
-      end
-
-      # Runs the block with an empty context and restores the previous context
-      # afterwards. Used to create internal threads that must not inherit the
-      # caller's trace (batch processor). @api private
-      def with_empty_context(&)
-        Engine.with_empty_context(&)
-      end
-
-      # Permanently drops any inherited context in the current thread/fiber.
-      # Used at the start of internal worker loops. @api private
-      def clear_inherited_context!
-        Engine.clear_inherited_context!
       end
     end
   end

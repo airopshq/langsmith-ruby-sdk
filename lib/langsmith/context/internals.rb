@@ -45,12 +45,13 @@ module Langsmith
     #
     # @api private
     class State
-      attr_reader :stack, :owner, :evaluation
+      attr_reader :stack, :owner, :evaluation, :previous
 
-      def initialize(stack:, owner:, evaluation:)
+      def initialize(stack:, owner:, evaluation:, previous: nil)
         @stack = stack.frozen? ? stack : stack.dup.freeze
         @owner = owner
         @evaluation = evaluation
+        @previous = previous
         freeze
       end
 
@@ -69,13 +70,18 @@ module Langsmith
     #
     # @api private
     class Snapshot
-      attr_reader :stack, :evaluation
-
-      def initialize(stack:, evaluation:)
-        @stack = stack
-        @evaluation = evaluation
+      def initialize(state:)
+        @state = state
         freeze
       end
+
+      def inspect
+        "#<#{self.class.name} stack_size=#{@state.stack.size}>"
+      end
+
+      private
+
+      attr_reader :state
     end
 
     # Per-example evaluation scope. Shared by every fiber/thread that inherits
@@ -91,6 +97,16 @@ module Langsmith
         @mutex = Mutex.new
         @root_run = nil
         @closed = false
+      end
+
+      # Atomically stores the root run id and tenant pair.
+      def register_root_run(run_id, tenant_id)
+        @mutex.synchronize { @root_run = [run_id, tenant_id].freeze }
+      end
+
+      # Atomically returns the frozen [run_id, tenant_id] pair, or nil.
+      def root_run
+        @mutex.synchronize { @root_run }
       end
 
       def root_run_id
@@ -165,6 +181,45 @@ module Langsmith
           write_state(empty_state)
           nil
         end
+      end
+    end
+  end
+end
+
+module Langsmith
+  module Context
+    # Internal singleton helpers kept here so the public module stays small.
+    # @api private
+    class << self
+      # Observes the effective context exactly once. Used internally (RunTree)
+      # so every inherited field comes from the same observation.
+      def current_state
+        Engine.effective_state
+      end
+
+      # Registers the root run ID and tenant for the current evaluation example
+      # as one atomic pair. No-op outside an evaluation.
+      def register_evaluation_root_run(run_id, tenant_id, state: Engine.effective_state)
+        state.evaluation&.register_root_run(run_id, tenant_id)
+      end
+
+      # Returns the frozen [run_id, tenant_id] pair for the current evaluation
+      # example in one atomic observation, or nil.
+      def evaluation_root_run(state: Engine.effective_state)
+        state.evaluation&.root_run
+      end
+
+      # Runs the block with an empty context and restores the previous context
+      # afterwards. Used to create internal threads that must not inherit the
+      # caller's trace (batch processor).
+      def with_empty_context(&)
+        Engine.with_empty_context(&)
+      end
+
+      # Permanently drops any inherited context in the current thread/fiber.
+      # Used at the start of internal worker loops.
+      def clear_inherited_context!
+        Engine.clear_inherited_context!
       end
     end
   end

@@ -136,9 +136,10 @@ end
 ## Concurrency (threads, fibers, thread pools)
 
 On Ruby 3.2+ trace context lives in fiber storage, so work started in a new
-`Thread`, a new `Fiber`, or a fiber-based library (for example an `Enumerator`)
-sees the current trace automatically. Children link to the right parent run,
-trace, project and tenant:
+`Thread` or `Fiber` sees the current trace automatically. The same applies to
+fibers created lazily by a library, such as an external `Enumerator` (which
+inherits the context at its first `next`, not when it is constructed). Children
+link to the right parent run, trace, project and tenant:
 
 ```ruby
 Langsmith.trace("request", project: "my-project") do

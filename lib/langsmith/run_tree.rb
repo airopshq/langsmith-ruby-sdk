@@ -20,36 +20,27 @@ module Langsmith
       tenant_id: nil,
       project: nil
     )
-      effective_parent_id = parent_run_id || Context.current_parent_run_id
-      effective_tenant_id = tenant_id || Context.current_run&.tenant_id
+      # Observe the context exactly once: the stale guard must not flip between
+      # reads, otherwise a child could get the parent id but a new trace id.
+      state = Context.current_state
+      current = state.stack.last
+      eval_ctx = state.evaluation&.context
+      effective_parent_id = parent_run_id || current&.id
 
-      # Child traces must use the same project as their parent to keep the trace tree together.
-      effective_project = Context.current_run&.session_name || project
-      effective_trace_id = Context.current_run&.trace_id
-      parent_dotted_order = Context.current_run&.dotted_order
-
-      # Inject evaluation context: session_id on ALL runs, reference_example_id only on root runs.
-      eval_ctx = Context.evaluation_context
-      effective_session_id = eval_ctx&.dig(:experiment_id)
-      effective_ref_example_id = eval_ctx&.dig(:example_id) unless effective_parent_id
-
+      # Children keep the parent's project/trace/dotted order; session_id is set
+      # on every run, reference_example_id only on root runs.
       @run = Run.new(
-        name: name,
-        run_type: run_type,
-        inputs: inputs,
+        name:, run_type:, inputs:, metadata:, tags:, extra:,
         parent_run_id: effective_parent_id,
-        metadata: metadata,
-        tags: tags,
-        extra: extra,
-        tenant_id: effective_tenant_id,
-        session_name: effective_project,
-        trace_id: effective_trace_id,
-        parent_dotted_order: parent_dotted_order,
-        reference_example_id: effective_ref_example_id,
-        session_id: effective_session_id
+        tenant_id: tenant_id || current&.tenant_id,
+        session_name: current&.session_name || project,
+        trace_id: current&.trace_id,
+        parent_dotted_order: current&.dotted_order,
+        reference_example_id: effective_parent_id ? nil : eval_ctx&.dig(:example_id),
+        session_id: eval_ctx&.dig(:experiment_id)
       )
 
-      register_evaluation_root_run(effective_parent_id)
+      register_evaluation_root_run(effective_parent_id, state)
       @posted_start = @posted_end = false
     end
 
@@ -157,11 +148,10 @@ module Langsmith
     # Register the root run ID in evaluation context so the runner can
     # attach feedback to it later. Only root runs (no parent) register;
     # child runs must not overwrite.
-    def register_evaluation_root_run(effective_parent_id)
-      return unless effective_parent_id.nil? && Context.evaluating?
+    def register_evaluation_root_run(effective_parent_id, state)
+      return unless effective_parent_id.nil? && state.evaluation
 
-      Context.set_evaluation_root_run_id(@run.id)
-      Context.set_evaluation_root_run_tenant_id(@run.tenant_id)
+      Context.register_evaluation_root_run(@run.id, @run.tenant_id, state: state)
     end
 
     # Sanitize block results to prevent circular references.

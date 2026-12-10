@@ -125,16 +125,13 @@ module Langsmith
         Concurrent::TimerTask.new(
           execution_interval: @flush_interval,
           run_now: false
-        ) { run_flush_task }
+        ) do
+          # The timer runs on a shared executor thread. Isolate the flush from
+          # any context that thread inherited, then restore it so unrelated
+          # application work on the same executor keeps its context.
+          Context.with_empty_context { safe_flush }
+        end
       end
-    end
-
-    # The timer task runs on a shared concurrent-ruby executor whose threads
-    # can outlive (and inherit) unrelated traces. Drop any inherited context
-    # before flushing so the flush never belongs to the caller's trace.
-    def run_flush_task
-      Context.clear_inherited_context!
-      safe_flush
     end
 
     def register_shutdown_hook

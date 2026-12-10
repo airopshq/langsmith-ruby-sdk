@@ -62,8 +62,9 @@ module Langsmith
         begin
           Context.with_evaluation(experiment_id: experiment_id, example_id: example[:id]) do
             outputs = @block.call(example)
-            run_id = Context.evaluation_root_run_id
-            run_tenant_id = Context.evaluation_root_run_tenant_id
+            # Read the id and tenant as one pair so they always come from the
+            # same root run, even if child threads registered concurrently.
+            run_id, run_tenant_id = Context.evaluation_root_run
           end
         rescue StandardError => e
           return { example_id: example[:id], run_id: nil, status: :error, error: e.message, feedback: nil }

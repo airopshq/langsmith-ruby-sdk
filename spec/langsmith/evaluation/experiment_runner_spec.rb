@@ -175,8 +175,7 @@ RSpec.describe Langsmith::Evaluation::ExperimentRunner do
 
   describe "evaluator support" do
     before do
-      allow(Langsmith::Context).to receive(:evaluation_root_run_id).and_return("run-abc")
-      allow(Langsmith::Context).to receive(:evaluation_root_run_tenant_id).and_return(nil)
+      allow(Langsmith::Context).to receive(:evaluation_root_run).and_return(["run-abc", nil])
       allow(client).to receive(:read_run)
         .and_return({ id: "run-abc", inputs: { q: "hi" }, outputs: { a: "bye" }, total_tokens: 10 })
       allow(client).to receive(:create_feedback)
@@ -276,7 +275,7 @@ RSpec.describe Langsmith::Evaluation::ExperimentRunner do
     end
 
     it "uses evaluation root run tenant for read_run and feedback" do
-      allow(Langsmith::Context).to receive(:evaluation_root_run_tenant_id).and_return("run-tenant")
+      allow(Langsmith::Context).to receive(:evaluation_root_run).and_return(%w[run-abc run-tenant])
 
       run_with_evaluators({ metric: ->(**_kwargs) { 1.0 } })
 
@@ -300,6 +299,18 @@ RSpec.describe Langsmith::Evaluation::ExperimentRunner do
       expect(client).to have_received(:create_feedback).with(
         run_id: "run-abc", key: "metric", score: 1.0, value: nil, comment: nil, tenant_id: runner_tenant_id
       ).at_least(:once)
+    end
+
+    it "reads the root run id and tenant from one atomic observation" do
+      allow(Langsmith::Context).to receive(:evaluation_root_run).and_return(%w[run-b tenant-b])
+      allow(Langsmith::Context).to receive(:evaluation_root_run_id).and_return("run-a")
+      allow(Langsmith::Context).to receive(:evaluation_root_run_tenant_id).and_return("tenant-a")
+
+      run_with_evaluators({ metric: ->(**_kwargs) { 1.0 } })
+
+      expect(client).to have_received(:read_run).with(run_id: "run-b", tenant_id: "tenant-b").at_least(:once)
+      expect(client).to have_received(:create_feedback)
+        .with(hash_including(run_id: "run-b", tenant_id: "tenant-b")).at_least(:once)
     end
 
     it "reports evaluator errors in per-example feedback results" do

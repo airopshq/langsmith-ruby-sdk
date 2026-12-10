@@ -176,24 +176,40 @@ RSpec.describe Langsmith::BatchProcessor do
       isolated&.shutdown
     end
 
+    def warm_executor(executor)
+      warmed = Concurrent::Future.execute(executor: executor) { :warm }
+      warmed.wait
+    end
+
+    def probe_context(executor)
+      probe = Concurrent::Future.execute(executor: executor) { Langsmith::Context.active? }
+      probe.wait
+      raise probe.reason if probe.reason
+
+      probe.value
+    end
+
     def flush_task_observation
-      observed = nil
+      during = nil
+      after = nil
       event = Concurrent::Event.new
       allow(processor).to receive(:safe_flush) do
-        observed = Langsmith::Context.active?
+        during = Langsmith::Context.active?
         event.set
       end
       executor = nil
 
       Langsmith::Context.with_run(Langsmith::Run.new(name: "root")) do
         executor = Concurrent::SingleThreadExecutor.new
+        warm_executor(executor) # worker must inherit the live root
         allow(Concurrent).to receive(:global_io_executor).and_return(executor)
         task = processor.send(:create_flush_task)
         task.execute
         expect(event.wait(5)).to be true
         task.shutdown
+        after = probe_context(executor)
       end
-      [observed, executor]
+      [during, after]
     ensure
       executor&.shutdown
       executor&.wait_for_termination(5)
@@ -207,9 +223,17 @@ RSpec.describe Langsmith::BatchProcessor do
     end
 
     it "does not run the flush task inside the caller's trace" do
-      observed, = flush_task_observation
+      during, = flush_task_observation
 
-      expect(observed).to be false
+      expect(during).to be false
+    end
+
+    it "restores the thread's context after the flush task" do
+      skip "requires Fiber[] storage" unless Fiber.respond_to?(:[])
+
+      _, after = flush_task_observation
+
+      expect(after).to be true
     end
   end
 

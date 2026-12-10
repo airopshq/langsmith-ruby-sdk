@@ -563,7 +563,103 @@ RSpec.describe Langsmith::Context do
         Thread.new { described_class.with(snapshot) { depth = described_class.depth } }.join
 
         expect(depth).to eq(1)
-        expect(snapshot.stack.size).to eq(1)
+      end
+
+      it "does not expose its payload" do
+        described_class.with_evaluation(experiment_id: "exp", example_id: "ex") do
+          described_class.push(Langsmith::Run.new(name: "root"))
+          snapshot = described_class.capture
+
+          expect(snapshot).not_to respond_to(:stack)
+          expect(snapshot).not_to respond_to(:evaluation)
+          expect(snapshot.inspect).not_to include("EvaluationScope")
+        end
+      end
+    end
+
+    describe "single context observation" do
+      it "derives every inherited RunTree field from one observation" do
+        skip "requires Fiber[] storage" unless native_fiber_storage?
+
+        parent = Langsmith::Run.new(name: "parent", session_name: "proj", tenant_id: "tenant-x")
+        described_class.push(parent)
+        allow(parent).to receive(:finished?).and_return(false, true)
+        child = nil
+
+        Fiber.new { child = Langsmith::RunTree.new(name: "child").run }.resume
+
+        expect(child.parent_run_id).to eq(parent.id)
+        expect(child.trace_id).to eq(parent.trace_id)
+        expect(child.session_name).to eq("proj")
+        expect(child.tenant_id).to eq("tenant-x")
+        expect(child.dotted_order).to start_with("#{parent.dotted_order}.")
+      end
+    end
+
+    describe "balanced push and pop ownership" do
+      it "restores an inherited live state instead of adopting it" do
+        skip "requires Fiber[] storage" unless native_fiber_storage?
+
+        root = Langsmith::Run.new(name: "root")
+        described_class.push(root)
+        fiber = Fiber.new do
+          described_class.push(Langsmith::Run.new(name: "child"))
+          described_class.pop
+          Fiber.yield
+          described_class.current_run
+        end
+        fiber.resume
+        root.finish
+
+        expect(fiber.resume).to be_nil
+      end
+    end
+
+    describe "atomic evaluation root run" do
+      def register_two_roots_interleaved
+        tenant_read = Queue.new
+        finish_a = Queue.new
+        allow(Langsmith::Run).to receive(:new).and_wrap_original do |original, **kwargs|
+          run = original.call(**kwargs)
+          if kwargs[:tenant_id] == "tenant-a"
+            allow(run).to receive(:tenant_id).and_wrap_original do |reader|
+              tenant_read << true
+              finish_a.pop
+              reader.call
+            end
+          end
+          run
+        end
+        snapshot = described_class.capture
+
+        thread_a = Thread.new do
+          described_class.with(snapshot) { Langsmith::RunTree.new(name: "a", tenant_id: "tenant-a") }
+        end
+        tenant_read.pop
+        tree_b = Thread.new do
+          described_class.with(snapshot) { Langsmith::RunTree.new(name: "b", tenant_id: "tenant-b") }
+        end.value
+        finish_a << true
+        [thread_a.value, tree_b]
+      end
+
+      it "stores the root run id and tenant as one pair" do
+        described_class.with_evaluation(experiment_id: "exp", example_id: "ex") do
+          described_class.register_evaluation_root_run("run-1", "tenant-1")
+
+          expect(described_class.evaluation_root_run).to eq(%w[run-1 tenant-1])
+          expect(described_class.evaluation_root_run_id).to eq("run-1")
+          expect(described_class.evaluation_root_run_tenant_id).to eq("tenant-1")
+        end
+      end
+
+      it "does not mix id and tenant from concurrent registrations" do
+        described_class.with_evaluation(experiment_id: "exp", example_id: "ex") do
+          tree_a, tree_b = register_two_roots_interleaved
+          pair = [described_class.evaluation_root_run_id, described_class.evaluation_root_run_tenant_id]
+
+          expect([[tree_a.run.id, "tenant-a"], [tree_b.run.id, "tenant-b"]]).to include(pair)
+        end
       end
     end
 

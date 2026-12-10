@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `require "langsmith/testing"` with `Langsmith::Testing::RSpec` (`langsmith_runs`, around every example) and
   `Langsmith::Testing::Minitest` (`langsmith_runs`, captured from `before_setup` before superclass setup through
   `after_teardown`).
+- `Run#set_token_usage` (and `RunTree#set_token_usage`) accepts `input_token_details:`, `output_token_details:`,
+  `input_cost:`, `output_cost:`, `total_cost:`, `input_cost_details:` and `output_cost_details:`, mirroring the
+  Python SDK's `UsageMetadata` schema for cache/reasoning token breakdowns and costs.
 
 ### Changed
 
@@ -63,6 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   surfaces the original response.
 - Pagination no longer loops when the API returns the same cursor twice, and a page of an unexpected shape now raises
   `APIError` instead of `TypeError` or a silently empty result.
+- `Run#set_token_usage` now merges into `extra.metadata.usage_metadata` instead of replacing it, so details and costs
+  written directly or by an earlier call are no longer wiped. A call with no token counts no longer writes
+  `total_tokens: 0`. An explicit `total_tokens:` wins; a call with input/output counts recomputes `total_tokens` from
+  the merged counts, and a call with neither keeps the stored total (filling it in only when missing but counts are
+  known). Empty detail hashes are no longer written, and nested detail values are deep-copied.
 
 ## [0.4.1] - 2026-11-10
 

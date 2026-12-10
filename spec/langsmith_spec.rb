@@ -74,6 +74,19 @@ RSpec.describe Langsmith do
         end
       end
 
+      it "supports the embedding run type" do
+        yielded_run = nil
+
+        result = described_class.trace("embed", run_type: "embedding") do |run|
+          yielded_run = run
+          [0.1, 0.2]
+        end
+
+        expect(result).to eq([0.1, 0.2])
+        expect(yielded_run).to be_a(Langsmith::Run)
+        expect(yielded_run.run_type).to eq("embedding")
+      end
+
       it "supports nested traces" do
         parent_id = nil
         child_parent_id = nil

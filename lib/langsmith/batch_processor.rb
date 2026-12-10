@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "concurrent"
+require_relative "batch_processor/error_classifier"
 
 module Langsmith
   # Background processor that batches trace runs and sends them to LangSmith.
@@ -270,17 +271,49 @@ module Langsmith
     end
 
     def send_batch_type(by_tenant, type_key, param_key)
+      by_tenant[type_key].flat_map do |tenant_id, entries|
+        send_tenant_batches(tenant_id, param_key, entries)
+      end
+    end
+
+    # Sends one tenant's entries for one type in chunks of @batch_size. A
+    # retryable failure requeues the failed chunk plus every unsent chunk
+    # without attempting them, so an outage does not cause one timeout per
+    # chunk. A non-retryable failure drops just that chunk and continues.
+    def send_tenant_batches(tenant_id, param_key, entries)
+      chunks = chunks_for(entries)
       failed = []
 
-      by_tenant[type_key].each do |tenant_id, entries|
-        runs = entries.map { |e| e[:data] }
-        next if runs.empty?
+      chunks.each_with_index do |chunk, index|
+        error = send_to_api(tenant_id, param_key, chunk.map { |entry| entry[:data] })
+        next if error.nil?
 
-        success = send_to_api(tenant_id, param_key, runs)
-        failed.concat(entries) unless success
+        if ErrorClassifier.retryable?(error)
+          failed.concat(chunks.drop(index).flatten(1))
+          break
+        end
+
+        log_dropped_batch(tenant_id, param_key, chunk.length, error)
       end
 
       failed
+    end
+
+    # Invalid sizes (nil, 0, negative) historically meant "send as one batch".
+    # Keep that behavior instead of letting each_slice raise after the pending
+    # buffers have already been cleared (which would lose the entries).
+    def chunks_for(entries)
+      return [entries] unless @batch_size.is_a?(Integer) && @batch_size.positive?
+
+      entries.each_slice(@batch_size).to_a
+    end
+
+    def log_dropped_batch(tenant_id, param_key, count, error)
+      runs = count == 1 ? "1 run" : "#{count} runs"
+      status = error.respond_to?(:status_code) ? error.status_code : nil
+      message = "Dropped #{runs} from #{param_key} batch for tenant #{tenant_id}: " \
+                "error is not retryable (status #{status || "none"})"
+      log_error(message, force: true)
     end
 
     def send_to_api(tenant_id, param_key, runs)
@@ -288,14 +321,14 @@ module Langsmith
       params[param_key] = runs
 
       @client.batch_ingest(**params)
-      true
+      nil
     rescue Client::APIError => e
       log_error("Failed to send #{param_key} for tenant #{tenant_id}: #{e.message}", force: true)
-      false
+      e
     rescue StandardError => e
       # Force logging so unexpected failures don't silently drop traces
       log_error("Unexpected error sending #{param_key}: #{e.message}", force: true)
-      false
+      e
     end
 
     def requeue_failed(failed_creates, failed_updates)

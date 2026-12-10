@@ -161,19 +161,41 @@ RSpec.describe Langsmith::Client do
   describe "GET retry behavior" do
     let(:client) { described_class.new(api_key: api_key, endpoint: endpoint, max_retries: 1) }
     let(:examples_query) { { dataset: "ds-123", limit: "100", offset: "0" } }
+    let(:json_headers) { { "Content-Type" => "application/json" } }
+
+    before { no_retry_backoff }
 
     it "retries a timeout once and then succeeds" do
-      allow(Kernel).to receive(:sleep)
-
       stub = stub_request(:get, "#{endpoint}/api/v1/examples")
              .with(query: examples_query)
              .to_timeout
              .then
-             .to_return(status: 200, body: "[]", headers: { "Content-Type" => "application/json" })
+             .to_return(status: 200, body: "[]", headers: json_headers)
 
       result = client.list_examples(dataset_id: "ds-123")
 
       expect(result).to eq([])
+      expect(stub).to have_been_requested.times(2)
+    end
+
+    it "retries a 429 and then succeeds" do
+      stub = stub_request(:get, "#{endpoint}/api/v1/examples")
+             .with(query: examples_query)
+             .to_return(status: 429, body: '{"error": "Rate limited"}', headers: json_headers)
+             .then
+             .to_return(status: 200, body: "[]", headers: json_headers)
+
+      expect(client.list_examples(dataset_id: "ds-123")).to eq([])
+      expect(stub).to have_been_requested.times(2)
+    end
+
+    it "raises APIError with the 429 after exhausting the retries" do
+      stub = stub_request(:get, "#{endpoint}/api/v1/examples")
+             .with(query: examples_query)
+             .to_return(status: 429, body: '{"error": "Rate limited"}', headers: json_headers)
+
+      expect { client.list_examples(dataset_id: "ds-123") }
+        .to raise_error(Langsmith::Client::APIError) { |error| expect(error.status_code).to eq(429) }
       expect(stub).to have_been_requested.times(2)
     end
   end
@@ -389,6 +411,17 @@ RSpec.describe Langsmith::Client do
       client.create_feedback(run_id: "run-123", key: "correctness", score: false, value: false)
 
       expect(stub).to have_been_requested
+    end
+
+    it "does not replay a failing POST" do
+      no_retry_backoff
+      retrying = described_class.new(api_key: api_key, endpoint: endpoint, max_retries: 2)
+      stub = stub_request(:post, "#{endpoint}/api/v1/feedback")
+             .to_return(status: 500, body: '{"error": "Server"}', headers: json_headers)
+
+      expect { retrying.create_feedback(run_id: "run-123", key: "correctness") }
+        .to raise_error(Langsmith::Client::APIError) { |error| expect(error.status_code).to eq(500) }
+      expect(stub).to have_been_requested.once
     end
   end
 

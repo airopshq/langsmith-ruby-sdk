@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Client#list_runs` (`POST /api/v1/runs/query`), following the response cursor internally.
 - `Client#list_feedback` (`GET /api/v1/feedback`).
 - All `list_*` methods page through the API internally: `limit: nil` returns every row, `limit: n` at most n.
+- An explicitly empty array filter (for example `run_ids: []` or `example_ids: []`) returns `[]` without a request, and
+  `limit: 0` does the same; a negative `limit:` raises `ArgumentError`.
 - Array query parameters are sent as repeated parameters (`id=a&id=b`), which is what the LangSmith API expects.
 
 ### Fixed
@@ -27,9 +29,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `limit: nil` it returns every example (previously the first 100), `limit: n` returns at most n examples in total
   (`limit > 100` no longer fails with 422), and `offset:` is the starting offset. `Langsmith::Evaluation.run` stops
   silently truncating datasets at 100 examples as a result.
-- `Client#create_feedback` rounds `Float` scores to 4 decimal places, which is all LangSmith accepts, and sends a
-  rounded `-0.0` as `0.0` (Python-SDK parity). `Integer` scores, booleans and `nil` are unchanged, and `score: false`
-  / `value: false` are now sent instead of being dropped from the payload.
+- `Client#create_feedback` rounds `Float` scores to 4 decimal places, which is all LangSmith accepts, half to even
+  like the Python SDK, and sends a rounded `-0.0` as `0.0`. `Integer` scores, booleans and `nil` are unchanged, and
+  `score: false` / `value: false` are now sent instead of being dropped from the payload.
+- Retries are now actually applied: `retry_statuses` (429, 500, 502, 503, 504) was configured but never used, because
+  `Faraday::RetriableResponse` was missing from the retry middleware's exception list. Idempotent requests (GET,
+  DELETE) are retried up to `max_retries`, and the read-only runs query (`POST /api/v1/runs/query`) is retried too.
+  Write requests (`POST /api/v1/feedback`, run ingestion, dataset/example/experiment creation) are still attempted
+  exactly once, and an exhausted retry still raises `APIError` with the last status code and body.
+- Pagination no longer loops when the API returns the same cursor twice, and a page of an unexpected shape now raises
+  `APIError` instead of `TypeError` or a silently empty result.
 
 ## [0.4.1] - 2026-11-10
 

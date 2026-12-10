@@ -89,7 +89,10 @@ RSpec.describe Langsmith::Client::Feedback do
         .with(query: hash_including("run" => "run-1"))
         .to_return(status: 500, body: '{"detail": "boom"}', headers: json_headers)
 
-      expect { client.list_feedback(run_ids: "run-1") }
+      no_retries = Langsmith::Client.new(api_key: "test_api_key",
+                                         endpoint: "https://api.smith.langchain.com",
+                                         max_retries: 0)
+      expect { no_retries.list_feedback(run_ids: "run-1") }
         .to raise_error(Langsmith::Client::APIError) { |error| expect(error.status_code).to eq(500) }
     end
   end

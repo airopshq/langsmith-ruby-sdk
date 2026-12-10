@@ -146,6 +146,18 @@ RSpec.describe Langsmith::Client::Runs do
       expect(client.list_runs(project_id: session_id)).to eq(runs.map { |run| run.transform_keys(&:to_sym) })
     end
 
+    it "retries a 429 on the runs query" do
+      no_retry_backoff
+      retrying = Langsmith::Client.new(api_key: "test_api_key", endpoint: endpoint, max_retries: 1)
+      stub = stub_request(:post, runs_url)
+             .to_return(status: 429, body: '{"detail": "rate limited"}', headers: json_headers)
+             .then
+             .to_return(page(runs, nil))
+
+      expect(retrying.list_runs(project_id: session_id).length).to eq(1)
+      expect(stub).to have_been_requested.times(2)
+    end
+
     it "includes the tenant_id header" do
       stub = stub_request(:post, runs_url)
              .with(headers: { "X-Tenant-Id" => "test-tenant-id" })

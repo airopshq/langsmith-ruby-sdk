@@ -36,7 +36,9 @@ module Langsmith
 
     RETRYABLE_EXCEPTIONS = [
       Faraday::ConnectionFailed,
-      Faraday::TimeoutError
+      Faraday::TimeoutError,
+      # faraday-retry signals a retryable status by raising this; without it `retry_statuses` never fires.
+      Faraday::RetriableResponse
     ].freeze
 
     RETRY_STATUSES = [429, 500, 502, 503, 504].freeze
@@ -248,6 +250,11 @@ module Langsmith
       [response[:runs] || [], response.dig(:cursors, :next)]
     end
 
+    # Read-only POSTs are safe to replay on 429/5xx; every other POST/PATCH is not.
+    def retryable_post?(env)
+      env[:method] == :post && env[:url].path.end_with?("/runs/query")
+    end
+
     def get(path, params: {}, tenant_id: nil)
       request(:get, path, params, tenant_id: tenant_id)
     end
@@ -288,7 +295,8 @@ module Langsmith
                   interval_randomness: 0.5,
                   backoff_factor: 2,
                   exceptions: RETRYABLE_EXCEPTIONS,
-                  retry_statuses: RETRY_STATUSES
+                  retry_statuses: RETRY_STATUSES,
+                  retry_if: ->(env, _exception) { retryable_post?(env) }
 
         f.headers["X-API-Key"] = @api_key
         f.headers["User-Agent"] = "langsmith-sdk-ruby/#{Langsmith::VERSION}"

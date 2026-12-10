@@ -768,6 +768,45 @@ RSpec.describe Langsmith::Context do
       end
     end
 
+    describe "ownerless empty state" do
+      it "does not retain the fiber that entered an empty context" do
+        described_class.with_empty_context do
+          state = Langsmith::Context::Storage.read
+
+          expect(state.stack).to be_empty
+          expect(state.owner).not_to equal(Fiber.current)
+        end
+      end
+
+      it "passes an ownerless empty state to threads created in an empty context" do
+        skip "requires Fiber[] storage" unless native_fiber_storage?
+
+        inherited = nil
+        described_class.with_empty_context do
+          Thread.new { inherited = Langsmith::Context::Storage.read }.join
+        end
+
+        expect(inherited).not_to be_nil
+        expect(inherited.stack).to be_empty
+        expect(inherited.owner).to be_nil
+      end
+
+      it "writes an ownerless empty state from clear!" do
+        described_class.push(Langsmith::Run.new(name: "root"))
+        described_class.clear!
+
+        expect(Langsmith::Context::Storage.read.owner).to be_nil
+      end
+    end
+
+    describe "clear! return value" do
+      it "returns nil" do
+        described_class.push(Langsmith::Run.new(name: "root"))
+
+        expect(described_class.clear!).to be_nil
+      end
+    end
+
     describe "stale inherited context guard" do
       before { tracing_enabled! }
 

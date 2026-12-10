@@ -154,7 +154,10 @@ module Langsmith
     #
     # @api private
     module Engine
-      EMPTY_STACK = [].freeze
+      # One frozen, ownerless empty state shared by every empty write/read. It
+      # must never point at a Fiber: a state inherited by a worker or scheduler
+      # thread would otherwise retain the fiber that created it.
+      EMPTY_STATE = State.new(stack: [].freeze, owner: nil, evaluation: nil).freeze
 
       class << self
         # Returns the state that readers should observe: the raw value when we
@@ -183,7 +186,7 @@ module Langsmith
         end
 
         def empty_state
-          State.new(stack: EMPTY_STACK, owner: Fiber.current, evaluation: nil)
+          EMPTY_STATE
         end
 
         def write_state(state)

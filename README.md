@@ -181,8 +181,10 @@ An inherited context is ignored once it goes stale: when the trace's current
 run has finished or its evaluation has ended, the worker sees an empty context
 and starts a new root trace instead of attaching to a long-finished one. A
 snapshot installed with `Context.with` is never treated as stale, so work that
-continues after its parent finished still links correctly. A child never
-changes its parent's context.
+continues after its parent finished still links correctly. A child cannot
+change its parent's run stack or evaluation ids. Evaluation root-run
+registration is shared on purpose, so the runner still sees a root run started
+in a child thread.
 
 ## Run Types
 

@@ -74,7 +74,7 @@ module Langsmith
 
       # Clear the entire run stack and evaluation context (useful for testing)
       def clear!
-        Engine.write_state(Engine.empty_state)
+        Engine.clear_inherited_context!
       end
 
       # Check if there's an active trace context
@@ -124,7 +124,10 @@ module Langsmith
       end
 
       # Returns the current evaluation context, or nil when not in evaluation.
-      # @return [Hash, nil] hash with :experiment_id and :example_id, or nil
+      # The returned hash is frozen and its :experiment_id / :example_id values
+      # are frozen copies (for Strings): assigning into the hash or mutating an
+      # id raises FrozenError and cannot change the shared evaluation state.
+      # @return [Hash, nil] frozen hash with :experiment_id and :example_id, or nil
       def evaluation_context
         Engine.effective_state.evaluation&.context
       end

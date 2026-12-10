@@ -49,6 +49,22 @@ RSpec.describe Langsmith do
 
         expect(result).to eq("result")
       end
+
+      it "does not call process_outputs" do
+        process_outputs = ->(value) { { formatted: value } }
+        allow(process_outputs).to receive(:call).and_call_original
+
+        result = described_class.trace("operation", process_outputs: process_outputs) { "result" }
+
+        expect(result).to eq("result")
+        expect(process_outputs).not_to have_received(:call)
+      end
+
+      it "raises ArgumentError for a non-callable process_outputs" do
+        expect do
+          described_class.trace("operation", process_outputs: Object.new) { "result" }
+        end.to raise_error(ArgumentError, /process_outputs/)
+      end
     end
 
     context "when tracing is enabled" do
@@ -107,6 +123,63 @@ RSpec.describe Langsmith do
 
         expect(batch_processor).to have_received(:enqueue_create)
         expect(batch_processor).to have_received(:enqueue_update)
+      end
+
+      it "returns the block value and keeps outputs set in the block (#16)" do
+        captured_run = nil
+        marker = Object.new
+
+        result = described_class.trace("llm call", run_type: "llm") do |run|
+          captured_run = run
+          run.outputs = { message: { role: "assistant", content: "Hi" } }
+          marker
+        end
+
+        expect(result).to be(marker)
+        expect(captured_run.outputs).to eq({ message: { role: "assistant", content: "Hi" } })
+      end
+
+      it "passes process_outputs through to the run" do
+        captured_run = nil
+
+        result = described_class.trace("operation", process_outputs: ->(value) { { formatted: value } }) do |run|
+          captured_run = run
+          "value"
+        end
+
+        expect(result).to eq("value")
+        expect(captured_run.outputs).to eq({ formatted: "value" })
+      end
+    end
+
+    context "with capture_runs and no API key" do
+      it "keeps outputs set in the block and returns the block value (#16)" do
+        expect(described_class.tracing_enabled?).to be false
+        marker = Object.new
+        result = nil
+
+        runs = described_class.capture_runs do
+          result = described_class.trace("llm call", run_type: "llm") do |run|
+            run.outputs = { message: { role: "assistant", content: "Hi" } }
+            marker
+          end
+        end
+
+        run = runs.first
+        expect(result).to be(marker)
+        expect(run).to be_finished
+        expect(run.outputs).to eq({ message: { role: "assistant", content: "Hi" } })
+      end
+
+      it "records outputs formatted by process_outputs" do
+        expect(described_class.tracing_enabled?).to be false
+        process_outputs = ->(value) { { message: { role: "assistant", content: value } } }
+
+        runs = described_class.capture_runs do
+          described_class.trace("llm call", run_type: "llm", process_outputs: process_outputs) { "Hello" }
+        end
+
+        expect(runs.map(&:outputs)).to eq([{ message: { role: "assistant", content: "Hello" } }])
       end
     end
   end

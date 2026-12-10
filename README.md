@@ -76,6 +76,45 @@ result = Langsmith.trace("my_operation", run_type: "chain") do |run|
 end
 ```
 
+### Recording Outputs
+
+By default the block's return value is recorded as `{ result: value }`, and the
+block's value is always returned to your code unchanged:
+
+```ruby
+result = Langsmith.trace("my_operation") { call_llm(prompt) }
+# outputs recorded as { result: <response> }
+```
+
+Set outputs explicitly when you want to control what is uploaded. Explicit
+outputs win, and the block's value is still returned:
+
+```ruby
+Langsmith.trace("llm_call", run_type: "llm") do |run|
+  response = call_llm(prompt)
+  run.outputs = { message: { role: "assistant", content: response.text } }
+  response # still returned to the caller
+end
+```
+
+Or pass `process_outputs:` to format the return value. It is called only when
+the block did not set outputs, and never when the block raises:
+
+```ruby
+Langsmith.trace("llm_call", run_type: "llm", process_outputs: ->(response) {
+  { message: { role: "assistant", content: response.text } }
+}) do
+  call_llm(prompt)
+end
+```
+
+A Hash returned by `process_outputs` is recorded unchanged. Returning `nil`, a
+`Run`, or a `RunTree` records no outputs; any other value is wrapped as
+`{ result: value }`. If it raises a `StandardError`, the error is not re-raised
+and the run is not marked as errored: the block's value is still returned, the
+outputs are replaced with an `ls_error` marker, and a warning is written to
+stderr. Other exceptions propagate.
+
 ### Nested Traces
 
 Traces automatically nest when called within other traces:

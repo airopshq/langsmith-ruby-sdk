@@ -60,10 +60,69 @@ RSpec.describe Langsmith::RunTree do
           expect(Langsmith::Context.active?).to be false
         end
       end
+
+      it "returns the block value even when outputs are set explicitly" do
+        run_tree = described_class.new(name: "test")
+        marker = Object.new
+
+        result = run_tree.execute do |run|
+          run.outputs = { message: "hi" }
+          marker
+        end
+
+        expect(result).to be(marker)
+      end
+
+      it "does not call process_outputs" do
+        run_tree = described_class.new(name: "test")
+        process_outputs = ->(value) { { formatted: value } }
+        allow(process_outputs).to receive(:call).and_call_original
+
+        result = run_tree.execute(process_outputs: process_outputs) { "result" }
+
+        expect(result).to eq("result")
+        expect(process_outputs).not_to have_received(:call)
+      end
+
+      it "raises ArgumentError for a non-callable process_outputs" do
+        run_tree = described_class.new(name: "test")
+        yielded = false
+
+        expect do
+          run_tree.execute(process_outputs: Object.new) do
+            yielded = true
+            "result"
+          end
+        end.to raise_error(ArgumentError, /process_outputs/)
+
+        expect(yielded).to be false
+        expect(run_tree.run).not_to be_finished
+      end
+
+      it "finishes the run with the error when the block raises" do
+        run_tree = described_class.new(name: "test")
+        allow(Langsmith).to receive(:batch_processor)
+
+        expect do
+          run_tree.execute do |run|
+            run.outputs = { partial: true }
+            raise "block failed"
+          end
+        end.to raise_error(RuntimeError, "block failed")
+
+        expect(Langsmith).not_to have_received(:batch_processor)
+        expect(run_tree.run.error).to include("RuntimeError: block failed")
+        expect(run_tree.run.outputs).to eq({ partial: true })
+        expect(run_tree.run).to be_finished
+      end
     end
 
     context "when tracing is enabled" do
       let(:batch_processor) { instance_double(Langsmith::BatchProcessor) }
+
+      def error_marker(class_name = "ArgumentError")
+        "Processing failed; outputs dropped (process_outputs: #{class_name})"
+      end
 
       before do
         allow(Langsmith).to receive(:tracing_enabled?).and_return(true)
@@ -106,6 +165,156 @@ RSpec.describe Langsmith::RunTree do
         run_tree.execute { { data: "result" } }
 
         expect(run_tree.run.outputs).to eq({ result: { data: "result" } })
+      end
+
+      it "keeps outputs set in the block and still returns the block value" do
+        run_tree = described_class.new(name: "test")
+        marker = Object.new
+
+        result = run_tree.execute do |run|
+          run.outputs = { message: { role: "assistant", content: "Hi" } }
+          marker
+        end
+
+        expect(result).to be(marker)
+        expect(run_tree.run.outputs).to eq({ message: { role: "assistant", content: "Hi" } })
+      end
+
+      it "keeps outputs set before execute" do
+        run_tree = described_class.new(name: "test")
+        run_tree.set_outputs({ answer: 42 })
+        marker = Object.new
+
+        result = run_tree.execute { marker }
+
+        expect(result).to be(marker)
+        expect(run_tree.run.outputs).to eq({ answer: 42 })
+      end
+
+      it "treats explicitly nil outputs as not set" do
+        run_tree = described_class.new(name: "test")
+
+        run_tree.execute do |run|
+          run.outputs = nil
+          "value"
+        end
+
+        expect(run_tree.run.outputs).to eq({ result: "value" })
+      end
+
+      it "uses a Hash returned by process_outputs as outputs" do
+        run_tree = described_class.new(name: "test")
+        process_outputs = ->(value) { { formatted: value } }
+
+        result = run_tree.execute(process_outputs: process_outputs) { "value" }
+
+        expect(result).to eq("value")
+        expect(run_tree.run.outputs).to eq({ formatted: "value" })
+      end
+
+      it "records no outputs when process_outputs returns nil" do
+        run_tree = described_class.new(name: "test")
+
+        run_tree.execute(process_outputs: ->(_value) {}) { "value" }
+
+        expect(run_tree.run.outputs).to be_nil
+      end
+
+      it "wraps a non-Hash process_outputs return value like the default" do
+        run_tree = described_class.new(name: "test")
+
+        run_tree.execute(process_outputs: ->(value) { "processed #{value}" }) { "value" }
+
+        expect(run_tree.run.outputs).to eq({ result: "processed value" })
+      end
+
+      it "records no outputs when process_outputs returns a Run" do
+        run_tree = described_class.new(name: "test")
+
+        run_tree.execute(process_outputs: ->(value) { value }) { run_tree.run }
+
+        expect(run_tree.run.outputs).to be_nil
+      end
+
+      it "does not call process_outputs when outputs were set explicitly" do
+        run_tree = described_class.new(name: "test")
+        process_outputs = ->(value) { { formatted: value } }
+        allow(process_outputs).to receive(:call).and_call_original
+
+        run_tree.execute(process_outputs: process_outputs) do |run|
+          run.outputs = { message: "hi" }
+        end
+
+        expect(process_outputs).not_to have_received(:call)
+        expect(run_tree.run.outputs).to eq({ message: "hi" })
+      end
+
+      it "does not call process_outputs when the block raises" do
+        run_tree = described_class.new(name: "test")
+        process_outputs = ->(value) { { formatted: value } }
+        allow(process_outputs).to receive(:call).and_call_original
+
+        expect do
+          run_tree.execute(process_outputs: process_outputs) { raise "boom" }
+        end.to raise_error("boom")
+
+        expect(process_outputs).not_to have_received(:call)
+        expect(run_tree.run.outputs).to be_nil
+      end
+
+      it "drops outputs and warns when process_outputs raises" do
+        run_tree = described_class.new(name: "redacted_run")
+        marker = Object.new
+        process_outputs = ->(_value) { raise ArgumentError, "secret payload sk-123" }
+
+        result = nil
+        expect do
+          result = run_tree.execute(process_outputs: process_outputs) { marker }
+        end.to output(/process_outputs failed for run "redacted_run".*ArgumentError: secret payload/).to_stderr
+
+        expect(result).to be(marker)
+        expect(run_tree.run.error).to be_nil
+        expect(run_tree.run.outputs).to eq({ ls_error: error_marker })
+        expect(run_tree.run.outputs.to_s).not_to include("secret payload")
+        expect(batch_processor).to have_received(:enqueue_update).with(run_tree.run)
+      end
+
+      it "uses an unknown marker for an anonymous exception class" do
+        run_tree = described_class.new(name: "test")
+        error_class = Class.new(StandardError)
+
+        expect do
+          run_tree.execute(process_outputs: ->(_value) { raise error_class, "boom" }) { "value" }
+        end.to output(/dropping outputs/).to_stderr
+
+        expect(run_tree.run.outputs).to eq({ ls_error: error_marker("unknown") })
+      end
+
+      it "raises ArgumentError for a non-callable process_outputs without enqueuing" do
+        run_tree = described_class.new(name: "test")
+
+        expect do
+          run_tree.execute(process_outputs: Object.new) { "result" }
+        end.to raise_error(ArgumentError, /process_outputs/)
+
+        expect(batch_processor).not_to have_received(:enqueue_create)
+        expect(batch_processor).not_to have_received(:enqueue_update)
+        expect(run_tree.run.error).to be_nil
+        expect(run_tree.run).not_to be_finished
+      end
+
+      it "keeps explicit outputs when the block raises" do
+        run_tree = described_class.new(name: "test")
+
+        expect do
+          run_tree.execute do |run|
+            run.outputs = { partial: true }
+            raise "boom"
+          end
+        end.to raise_error("boom")
+
+        expect(run_tree.run.outputs).to eq({ partial: true })
+        expect(run_tree.run.error).to include("boom")
       end
 
       it "captures errors and re-raises" do

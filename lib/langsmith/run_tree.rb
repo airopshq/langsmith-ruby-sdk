@@ -69,22 +69,40 @@ module Langsmith
       @posted_end = true
     end
 
-    # Execute a block within this run's context
-    def execute
-      return yield(@run) unless Langsmith.tracing_enabled?
+    # Execute a block within this run's context.
+    #
+    # The block's return value is always returned unchanged. Outputs are recorded
+    # from the value returned by the block unless the block set them explicitly
+    # on the run (via `run.outputs =` or {#set_outputs}); explicit outputs win.
+    #
+    # @param process_outputs [#call, nil] callable that receives the block's return
+    #   value and returns the outputs to record; used only when the block did not set
+    #   outputs explicitly. A Hash is recorded unchanged; nil, a Run or a RunTree
+    #   records no outputs; any other value is wrapped as `{ result: value }`. If it
+    #   raises a StandardError, outputs are dropped, a warning is logged, and the run
+    #   is not marked as errored (other exceptions propagate).
+    # @yield [Run] the run object
+    # @return [Object] the return value of the block
+    # @raise [ArgumentError] if process_outputs is given and does not respond to #call
+    def execute(process_outputs: nil, &_block)
+      validate_process_outputs!(process_outputs)
 
-      post_start
+      begin
+        return yield(@run) unless Langsmith.tracing_enabled?
 
-      Context.with_run(@run) do
-        result = yield(@run)
-        @run.finish(outputs: sanitize_outputs(result))
-        result
+        post_start
+
+        Context.with_run(@run) do
+          result = yield(@run)
+          finalize_outputs(result, process_outputs)
+          result
+        end
+      rescue StandardError => e
+        @run.finish(error: e)
+        raise
+      ensure
+        post_end if Langsmith.tracing_enabled?
       end
-    rescue StandardError => e
-      @run.finish(error: e)
-      raise
-    ensure
-      post_end if Langsmith.tracing_enabled?
     end
 
     # Convenience methods that delegate to the run
@@ -157,6 +175,37 @@ module Langsmith
       else
         { result: result }
       end
+    end
+
+    def validate_process_outputs!(process_outputs)
+      return if process_outputs.nil? || process_outputs.respond_to?(:call)
+
+      raise ArgumentError, "process_outputs must respond to #call (got #{process_outputs.class})"
+    end
+
+    # Record outputs for a finished block, unless the block already set them.
+    # `Run#finish` always updates the end time, so it is called on every path.
+    def finalize_outputs(result, process_outputs)
+      return @run.finish unless @run.outputs.nil?
+
+      outputs = process_outputs ? processed_outputs(result, process_outputs) : sanitize_outputs(result)
+      @run.finish(outputs: outputs)
+    end
+
+    def processed_outputs(result, process_outputs)
+      processed = process_outputs.call(result)
+      return processed if processed.is_a?(Hash)
+
+      sanitize_outputs(processed)
+    rescue StandardError => e
+      warn "[Langsmith] process_outputs failed for run \"#{@run.name}\"; dropping outputs: #{e.class}: #{e.message}"
+      { ls_error: "Processing failed; outputs dropped (process_outputs: #{exception_class_name(e)})" }
+    end
+
+    # Only the class name is uploaded: exception messages can echo secret payloads.
+    def exception_class_name(error)
+      name = error.class.name
+      name.nil? || name.empty? ? "unknown" : name
     end
   end
 end

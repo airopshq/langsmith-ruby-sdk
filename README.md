@@ -101,6 +101,7 @@ Supported run types:
 - `"llm"` - LLM API calls
 - `"tool"` - Tool/function executions
 - `"retriever"` - Document retrieval operations
+- `"embedding"` - Embedding model calls
 - `"prompt"` - Prompt template rendering
 - `"parser"` - Output parsing operations
 

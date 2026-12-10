@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Version increment
+        description: Version increment or retry the current version
         type: choice
-        options: [patch, minor, major]
+        options: [patch, minor, major, retry-current]
         default: patch
         required: true
   push:
@@ -21,13 +21,11 @@ defaults:
 
 jobs:
   prepare:
-    name: Open release pull request
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    name: Prepare release branch
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.bump != 'retry-current'
     runs-on: ubuntu-latest
-    concurrency: prepare-gem-release
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -36,37 +34,23 @@ jobs:
         with:
           ruby-version: '3.3'
           bundler: none
-      - name: Bump version and open pull request
+      - name: Push version bump and link to pull request form
         env:
           BUMP: ${{ inputs.bump }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(ruby .github/scripts/bump_version.rb "$BUMP")
-          branch="release/v$version"
-          existing_pr=$(gh pr list --base main --head "$branch" --json url --jq '.[0].url // empty')
-          if [[ -n "$existing_pr" ]]; then
-            echo "Release PR: $existing_pr" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          remote_branch=$(git ls-remote --heads origin "refs/heads/$branch")
-          if [[ -z "$remote_branch" ]]; then
-            git config user.name 'github-actions[bot]'
-            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git add lib/langsmith/version.rb Gemfile.lock CHANGELOG.md
-            git commit -m "Prepare langsmith-sdk $version release"
-            git push origin "HEAD:refs/heads/$branch"
-          fi
+          branch="release/v$version-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git add lib/langsmith/version.rb Gemfile.lock CHANGELOG.md
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Prepare langsmith-sdk $version release"
+          git push origin "HEAD:refs/heads/$branch"
 
           echo "[Open release PR]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
-          pr=$(gh pr create --head "$branch" --base main \
-            --title "Release langsmith-sdk $version" \
-            --body "Bumps the gem to $version. Merging this PR triggers RubyGems publishing.")
-          echo "Release PR: $pr" >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: Test and build release gem
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.bump == 'retry-current')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -82,19 +66,25 @@ jobs:
         with:
           ruby-version: '3.3'
           bundler-cache: true
-      - name: Check version bump
+      - name: Determine release version
         id: version
         env:
           PREVIOUS_SHA: ${{ github.event.before }}
         run: |
-          previous=$(git show "$PREVIOUS_SHA:lib/langsmith/version.rb" | ruby -e '
-            abort "Could not read previous version" unless STDIN.read =~ /VERSION = "(\d+\.\d+\.\d+)"/
-            puts Regexp.last_match(1)
-          ')
+          previous=''
+          if [[ "$GITHUB_EVENT_NAME" == 'push' ]]; then
+            previous=$(git show "$PREVIOUS_SHA:lib/langsmith/version.rb" | ruby -e '
+              abort "Could not read previous version" unless STDIN.read =~ /VERSION = "(\d+\.\d+\.\d+)"/
+              puts Regexp.last_match(1)
+            ')
+          fi
           version=$(ruby -r ./lib/langsmith/version -e '
             version = Langsmith::VERSION
             abort "Expected a major.minor.patch version" unless /\A\d+\.\d+\.\d+\z/.match?(version)
-            abort "Version cannot decrease" if Gem::Version.new(version) < Gem::Version.new(ARGV.fetch(0))
+            previous = ARGV.fetch(0)
+            if !previous.empty? && Gem::Version.new(version) < Gem::Version.new(previous)
+              abort "Version cannot decrease"
+            end
             puts version
           ' "$previous")
           if [[ "$version" == "$previous" ]]; then
@@ -124,7 +114,7 @@ jobs:
     if: needs.build.outputs.version != '' && needs.build.outputs.artifact-id != ''
     runs-on: ubuntu-latest
     environment: release
-    concurrency: publish-gem-${{ github.sha }}
+    concurrency: publish-gem-${{ needs.build.outputs.version }}
     permissions:
       contents: write
       id-token: write
@@ -139,23 +129,26 @@ jobs:
         run: |
           tag="v$VERSION"
           tagged_commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}" || true)
-          if [[ -n "$tagged_commit" && "$tagged_commit" != "$GITHUB_SHA" ]]; then
-            echo "Tag $tag already points to a different commit." >&2
-            exit 1
-          fi
-
           status=$(curl --silent --show-error --retry 3 --max-time 30 \
             --output "$RUNNER_TEMP/rubygems-version.json" --write-out '%{http_code}' \
             "https://rubygems.org/api/v2/rubygems/langsmith-sdk/versions/$VERSION.json")
           case "$status" in
             200)
-              if [[ -z "$tagged_commit" ]] || ! jq -e '.yanked == false' "$RUNNER_TEMP/rubygems-version.json" > /dev/null; then
+              if ! jq -e '.yanked == false' "$RUNNER_TEMP/rubygems-version.json" > /dev/null; then
+                echo "Version $VERSION already exists on RubyGems and is unavailable for publishing." >&2
+                exit 1
+              fi
+              if [[ "$GITHUB_EVENT_NAME" == 'push' && "$tagged_commit" != "$GITHUB_SHA" ]]; then
                 echo "Version $VERSION already exists on RubyGems and cannot be released from this commit." >&2
                 exit 1
               fi
               echo "langsmith-sdk $VERSION is already published."
               ;;
             404)
+              if [[ -n "$tagged_commit" && "$tagged_commit" != "$GITHUB_SHA" ]]; then
+                echo "Tag $tag already points to a different commit. Rerun the original release for that commit." >&2
+                exit 1
+              fi
               echo 'pending=true' >> "$GITHUB_OUTPUT"
               ;;
             *)

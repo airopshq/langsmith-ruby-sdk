@@ -64,10 +64,9 @@ RSpec.describe Langsmith::Client::Datasets do
       expect(sent.last).not_to include("%5B%5D")
     end
 
-    it "returns [] without a request for an empty dataset_ids filter" do
-      result = client.list_datasets(dataset_ids: [])
-
-      expect(result).to eq([])
+    it "returns [] without a request for empty array filters" do
+      expect(client.list_datasets(dataset_ids: [])).to eq([])
+      expect(client.list_datasets(data_type: [])).to eq([])
       expect(a_request(:any, /.*/)).not_to have_been_made
     end
 

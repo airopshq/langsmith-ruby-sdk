@@ -198,6 +198,31 @@ RSpec.describe Langsmith::Client do
         .to raise_error(Langsmith::Client::APIError) { |error| expect(error.status_code).to eq(429) }
       expect(stub).to have_been_requested.times(2)
     end
+
+    it "honours a small Retry-After" do
+      stub = stub_request(:get, "#{endpoint}/api/v1/examples")
+             .with(query: examples_query)
+             .to_return(status: 429, body: '{"error": "Rate limited"}',
+                        headers: json_headers.merge("Retry-After" => "1"))
+             .then
+             .to_return(status: 200, body: "[]", headers: json_headers)
+
+      expect(client.list_examples(dataset_id: "ds-123")).to eq([])
+      expect(stub).to have_been_requested.times(2)
+      expect(retry_sleeps).to eq([1.0])
+    end
+
+    it "does not retry when Retry-After exceeds the interval cap" do
+      stub = stub_request(:get, "#{endpoint}/api/v1/examples")
+             .with(query: examples_query)
+             .to_return(status: 429, body: '{"error": "Rate limited"}',
+                        headers: json_headers.merge("Retry-After" => "86400"))
+
+      expect { client.list_examples(dataset_id: "ds-123") }
+        .to raise_error(Langsmith::Client::APIError) { |error| expect(error.status_code).to eq(429) }
+      expect(stub).to have_been_requested.once
+      expect(retry_sleeps.max.to_f).to be <= Langsmith::Client::MAX_RETRY_INTERVAL
+    end
   end
 
   describe "#create_experiment" do

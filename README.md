@@ -242,7 +242,8 @@ dataset = client.read_dataset(dataset_name: "faq-golden-v1")
 found = client.list_datasets(dataset_name: "faq-golden-v1").first # nil when missing
 client.list_datasets(dataset_name_contains: "faq-", limit: 5)
 
-# Create and delete a dataset (metadata lands under extra.metadata).
+# Create and delete a dataset. Metadata is sent as `extra.metadata` (Python SDK convention) and
+# comes back on read as `dataset[:metadata]`.
 created = client.create_dataset(name: "faq-golden-v2", description: "FAQ regression set",
                                 metadata: { owner: "evals" })
 client.delete_dataset(dataset_id: created[:id])

@@ -17,8 +17,8 @@ module Langsmith
       # @raise [APIError] if the request fails
       def list_datasets(dataset_ids: nil, dataset_name: nil, dataset_name_contains: nil, data_type: nil, metadata: nil,
                         limit: nil, tenant_id: nil)
-        return [] if empty_filter?(dataset_ids)
         return [] if no_rows?(limit)
+        return [] if empty_filter?(dataset_ids) || empty_filter?(data_type)
 
         params = {}
         params[:id] = Array(dataset_ids) unless dataset_ids.nil?
@@ -54,7 +54,8 @@ module Langsmith
       # @param name [String] dataset name
       # @param description [String, nil] optional description
       # @param data_type [String, nil] data type (defaults to the API's "kv")
-      # @param metadata [Hash, nil] metadata, stored under the dataset's `extra.metadata`
+      # @param metadata [Hash, nil] metadata, sent as `extra.metadata` (Python SDK convention);
+      #   read it back from `dataset[:metadata]`
       # @param tenant_id [String, nil] tenant ID (falls back to configured tenant_id)
       # @return [Hash] the created dataset object
       # @raise [APIError] if the request fails (409 when the name is taken)

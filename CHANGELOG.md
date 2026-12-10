@@ -36,7 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Faraday::RetriableResponse` was missing from the retry middleware's exception list. Idempotent requests (GET,
   DELETE) are retried up to `max_retries`, and the read-only runs query (`POST /api/v1/runs/query`) is retried too.
   Write requests (`POST /api/v1/feedback`, run ingestion, dataset/example/experiment creation) are still attempted
-  exactly once, and an exhausted retry still raises `APIError` with the last status code and body.
+  exactly once, and an exhausted retry still raises `APIError` with the last status code and body. Retry delays
+  (including a server-sent `Retry-After`) are capped at 30 seconds; a longer `Retry-After` is not retried at all and
+  surfaces the original response.
 - Pagination no longer loops when the API returns the same cursor twice, and a page of an unexpected shape now raises
   `APIError` instead of `TypeError` or a silently empty result.
 

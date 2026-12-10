@@ -46,6 +46,9 @@ module Langsmith
     # Largest page size accepted by the LangSmith API.
     MAX_PAGE_SIZE = 100
 
+    # Upper bound for retry sleeps, including a server-sent `Retry-After`.
+    MAX_RETRY_INTERVAL = 30
+
     include Datasets
     include Examples
     include Feedback
@@ -142,7 +145,7 @@ module Langsmith
     #
     # @param run_id [String] UUID of the run to attach feedback to
     # @param key [String] metric name (e.g. "correctness")
-    # @param score [Numeric, nil] numeric score (typically 0.0-1.0)
+    # @param score [Numeric, Boolean, nil] numeric score (typically 0.0-1.0)
     # @param value [String, Boolean, nil] categorical value (alternative to score)
     # @param comment [String, nil] explanation or reasoning
     # @param tenant_id [String, nil] tenant ID (falls back to configured tenant_id)
@@ -259,17 +262,15 @@ module Langsmith
       limit ? rows.first(limit) : rows
     end
 
-    # Runs query responses wrap the rows in `{ runs:, cursors: }`; a bare array is one final page.
+    # Runs query responses must be a Hash with a `runs` Array; `cursors` may be missing or empty.
     def cursor_page(path, response)
-      return [response, nil] if response.is_a?(Array)
-
       runs = response.is_a?(Hash) ? response[:runs] : nil
       return [runs, response.dig(:cursors, :next)] if runs.is_a?(Array)
 
-      raise APIError, "Unexpected response from POST #{path}: expected an Array or a \"runs\" Array"
+      raise APIError, "Unexpected response from POST #{path}: expected a \"runs\" Array"
     end
 
-    # Read-only POSTs are safe to replay on 429/5xx; every other POST/PATCH is not.
+    # Read-only POSTs are safe to replay on a retryable status; every other POST/PATCH is not.
     def retryable_post?(env)
       env[:method] == :post && env[:url].path.end_with?("/runs/query")
     end
@@ -315,6 +316,7 @@ module Langsmith
                   backoff_factor: 2,
                   exceptions: RETRYABLE_EXCEPTIONS,
                   retry_statuses: RETRY_STATUSES,
+                  max_interval: MAX_RETRY_INTERVAL,
                   retry_if: ->(env, _exception) { retryable_post?(env) }
 
         f.headers["X-API-Key"] = @api_key

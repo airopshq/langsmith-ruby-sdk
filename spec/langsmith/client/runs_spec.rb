@@ -145,6 +145,10 @@ RSpec.describe Langsmith::Client::Runs do
       expect(repeated).to have_been_requested.once
     end
 
+    it "validates limit before short-circuiting an empty filter" do
+      expect { client.list_runs(run_ids: [], limit: -1) }.to raise_error(ArgumentError, /negative/)
+    end
+
     it "returns [] without a request for empty filters" do
       expect(client.list_runs(run_ids: [])).to eq([])
       expect(client.list_runs(project_id: [])).to eq([])
@@ -161,7 +165,7 @@ RSpec.describe Langsmith::Client::Runs do
       stub_request(:post, runs_url).to_return(status: 200, body: { cursors: {} }.to_json, headers: json_headers)
 
       expect { client.list_runs(project_id: session_id) }
-        .to raise_error(Langsmith::Client::APIError, /expected an Array or a "runs" Array/)
+        .to raise_error(Langsmith::Client::APIError, /expected a "runs" Array/)
     end
 
     it "stops on an empty page" do
@@ -173,10 +177,11 @@ RSpec.describe Langsmith::Client::Runs do
       expect(stub).to have_been_requested.once
     end
 
-    it "accepts a bare array response" do
+    it "raises APIError for a bare array response" do
       stub_request(:post, runs_url).to_return(status: 200, body: runs.to_json, headers: json_headers)
 
-      expect(client.list_runs(project_id: session_id)).to eq(runs.map { |run| run.transform_keys(&:to_sym) })
+      expect { client.list_runs(project_id: session_id) }
+        .to raise_error(Langsmith::Client::APIError, /expected a "runs" Array/)
     end
 
     it "retries a 429 on the runs query" do

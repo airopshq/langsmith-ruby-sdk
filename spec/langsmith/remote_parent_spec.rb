@@ -152,6 +152,12 @@ RSpec.describe Langsmith::RemoteParent do
       expect(parent.session_name.encoding).to eq(Encoding::UTF_8)
     end
 
+    it "rejects a declared text encoding that cannot be transcoded" do
+      expect do
+        described_class.from(context.merge("tenant_id" => String.new("A").force_encoding(Encoding::UTF_16LE)))
+      end.to raise_error(ArgumentError, /tenant_id/)
+    end
+
     it "ignores odd keys when detecting the context form" do
       expect do
         described_class.from(String.new("\xFF").force_encoding(Encoding::UTF_8) => 1, "id" => child_id)

@@ -628,6 +628,27 @@ RSpec.describe Langsmith::Run do
 
       expect(run.to_context["session_id"]).to eq("session-1")
     end
+
+    it "transcodes a non-UTF-8 session_name so the context survives JSON" do
+      Langsmith.configure { |config| config.project = String.new("caf\xE9").force_encoding(Encoding::ISO_8859_1) }
+      context = described_class.new(name: "test_run").to_context
+
+      expect(context["session_name"]).to eq("café")
+      expect(context["session_name"].encoding).to eq(Encoding::UTF_8)
+      expect(JSON.parse(JSON.generate(context))).to eq(context)
+    end
+
+    it "raises for a tenant_id that cannot be represented as UTF-8" do
+      Langsmith.configure { |config| config.tenant_id = "\xFF".b }
+
+      expect { described_class.new(name: "test_run").to_context }.to raise_error(ArgumentError, /tenant_id/)
+    end
+
+    it "raises for a session_name that is not valid UTF-8" do
+      Langsmith.configure { |config| config.project = String.new("a\xFF").force_encoding(Encoding::UTF_8) }
+
+      expect { described_class.new(name: "test_run").to_context }.to raise_error(ArgumentError, /session_name/)
+    end
   end
 
   describe "#to_headers" do
@@ -673,6 +694,28 @@ RSpec.describe Langsmith::Run do
       run = described_class.new(name: "test_run", tags: %w[b a])
 
       expect(run.to_headers["baggage"]).to eq("langsmith-tags=b%2Ca,langsmith-project=default")
+    end
+
+    it "scrubs invalid bytes in tags" do
+      run = described_class.new(name: "test_run", tags: [String.new("a\xFF").force_encoding(Encoding::UTF_8)])
+
+      expect(run.to_headers["baggage"]).to eq("langsmith-tags=a%EF%BF%BD,langsmith-project=default")
+    end
+
+    it "joins tags in incompatible encodings" do
+      tags = [
+        String.new("caf\xE9").force_encoding(Encoding::ISO_8859_1),
+        "café"
+      ]
+
+      expect(described_class.new(name: "test_run", tags: tags).to_headers["baggage"])
+        .to eq("langsmith-tags=caf%C3%A9%2Ccaf%C3%A9,langsmith-project=default")
+    end
+
+    it "omits metadata that cannot be serialized" do
+      run = described_class.new(name: "test_run", metadata: { "k" => "\xFF".b }, tags: ["t"])
+
+      expect(run.to_headers["baggage"]).to eq("langsmith-tags=t,langsmith-project=default")
     end
 
     it "round-trips through Langsmith.with_parent" do

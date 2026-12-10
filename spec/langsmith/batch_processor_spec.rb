@@ -157,6 +157,364 @@ RSpec.describe Langsmith::BatchProcessor do
     end
   end
 
+  describe "send failure logging" do
+    let(:processor) { described_class.new(client: client, batch_size: 100, flush_interval: 60) }
+    let(:status_code) { 403 }
+    let(:response_body) { { error: "org_scoped_key_requires_workspace" } }
+    let(:error_message) { "Request failed" }
+
+    before do
+      allow(client).to receive(:batch_ingest).and_raise(
+        Langsmith::Client::APIError.new(error_message, status_code: status_code, response_body: response_body)
+      )
+    end
+
+    def capture_stderr
+      original = $stderr
+      $stderr = StringIO.new
+      yield
+      $stderr.string
+    ensure
+      $stderr = original
+    end
+
+    def enqueue_run(tenant_id = nil)
+      processor.enqueue_create(Langsmith::Run.new(name: "no workspace", tenant_id: tenant_id))
+    end
+
+    def fail_with(body, calls, status: 403)
+      allow(client).to receive(:batch_ingest) do
+        calls << true
+        raise Langsmith::Client::APIError.new("Request failed", status_code: status, response_body: body)
+      end
+    end
+
+    def unformattable_body
+      Class.new do
+        def to_json(*)
+          raise "no json"
+        end
+
+        def inspect
+          raise "no inspect"
+        end
+      end.new
+    end
+
+    it "logs the status, response body and default tenant" do
+      enqueue_run
+
+      expect { processor.shutdown }.to output(
+        /Failed to send post_runs for tenant \(default\): Request failed \(status: 403, response_body: .*org_scoped/
+      ).to_stderr
+    end
+
+    it "labels an empty tenant as (default)" do
+      enqueue_run("")
+
+      expect { processor.shutdown }.to output(/tenant \(default\)/).to_stderr
+    end
+
+    context "when the error has no status or body" do
+      let(:status_code) { nil }
+      let(:response_body) { nil }
+
+      it "omits the details entirely" do
+        enqueue_run
+
+        output = capture_stderr { processor.shutdown }
+
+        expect(output).to include("for tenant (default): Request failed")
+        expect(output).not_to include("status:")
+        expect(output).not_to include("response_body:")
+      end
+    end
+
+    context "when the error has a body but no status" do
+      let(:status_code) { nil }
+
+      it "includes the body but not the status" do
+        enqueue_run
+
+        output = capture_stderr { processor.shutdown }
+
+        expect(output).to include("response_body:")
+        expect(output).not_to include("status:")
+      end
+    end
+
+    context "when the error has a status but no body" do
+      let(:response_body) { nil }
+
+      it "includes the status but not the body" do
+        enqueue_run
+
+        output = capture_stderr { processor.shutdown }
+
+        expect(output).to include("status: 403")
+        expect(output).not_to include("response_body:")
+      end
+    end
+
+    context "when the message already embeds the body" do
+      let(:status_code) { 422 }
+      let(:response_body) { { error: "invalid batch" } }
+      let(:error_message) { 'Unprocessable entity: {"error":"invalid batch"}' }
+
+      it "does not log the body twice" do
+        enqueue_run
+
+        output = capture_stderr { processor.shutdown }
+        counts = output.lines.grep(/Failed to send/).map { |line| line.scan("invalid batch").length }
+
+        expect(output).to include("status: 422")
+        expect(counts).not_to be_empty
+        expect(counts).to all(eq(1))
+        expect(output).not_to include("response_body:")
+      end
+    end
+
+    context "with a long response body" do
+      let(:response_body) { { error: "x" * 1000 } }
+
+      it "truncates the body in the log" do
+        enqueue_run
+
+        output = capture_stderr { processor.shutdown }
+
+        expect(output).to include("...(truncated)")
+        expect(output).not_to include("x" * 600)
+      end
+    end
+
+    context "when the body contains credentials" do
+      let(:response_body) { { error: "key super_secret_key token lsv2_pt_abcdef0123456789" } }
+
+      before { Langsmith.configuration.api_key = "super_secret_key" }
+
+      it "redacts them in the log" do
+        enqueue_run
+
+        output = capture_stderr { processor.shutdown }
+
+        expect(output).to include("[REDACTED]")
+        expect(output).not_to include("super_secret_key")
+        expect(output).not_to include("lsv2_pt_abcdef0123456789")
+      end
+    end
+
+    context "when the error body cannot be formatted" do
+      it "logs the status and requeues when JSON and inspect raise" do
+        calls = []
+        fail_with(unformattable_body, calls, status: 500)
+
+        enqueue_run
+        expect { processor.flush }.not_to raise_error
+        first = calls.length
+        output = capture_stderr { processor.flush }
+
+        expect(first).to be >= 1
+        expect(output).to include("status: 500")
+        expect(calls.length).to be > first
+      end
+
+      it "logs the status and requeues when the body is invalid UTF-8" do
+        calls = []
+        fail_with("\xff".dup.force_encoding("UTF-8"), calls, status: 500)
+
+        enqueue_run
+        expect { processor.flush }.not_to raise_error
+        first = calls.length
+        output = capture_stderr { processor.flush }
+
+        expect(first).to be >= 1
+        expect(output).to include("status: 500")
+        expect(calls.length).to be > first
+      end
+
+      it "falls back to a plain line when the message encoding is incompatible" do
+        calls = []
+        allow(client).to receive(:batch_ingest) do
+          calls << true
+          body = { error: "Forbidden \u00e9" }
+          raise Langsmith::Client::APIError.new("\xff".b, status_code: 500, response_body: body)
+        end
+
+        enqueue_run
+        expect { processor.flush }.not_to raise_error
+        output = capture_stderr { processor.flush }
+
+        expect(output).to include("Failed to send post_runs for tenant (default)")
+        expect(output).to include("status: 500")
+      end
+    end
+
+    it "redacts a custom client's message that contains the key" do
+      message_key = "dummy.custom.key"
+      Langsmith.configuration.api_key = message_key
+      error = Langsmith::Client::APIError.new(
+        "Unprocessable entity: #{message_key}", status_code: 422, response_body: message_key
+      )
+      allow(client).to receive(:batch_ingest).and_raise(error)
+
+      enqueue_run
+      output = capture_stderr { processor.shutdown }
+      counts = output.lines.grep(/Failed to send/).map { |line| line.scan("[REDACTED]").length }
+
+      expect(output).not_to include(message_key)
+      expect(counts).not_to be_empty
+      expect(counts).to all(eq(1))
+      expect(output).not_to include("response_body:")
+    end
+
+    it "logs only the status when the body is not wire-native" do
+      env = Faraday::Env.new
+      env.request_headers = { "Authorization" => "Bearer header-secret" }
+      allow(client).to receive(:batch_ingest).and_raise(
+        Langsmith::Client::APIError.new("Request failed", status_code: 403, response_body: env)
+      )
+
+      enqueue_run
+      output = capture_stderr { processor.shutdown }
+
+      expect(output).to include("status: 403")
+      expect(output).not_to include("header-secret")
+      expect(output).not_to include("response_body:")
+    end
+
+    it "logs only the status when a non-wire object is nested" do
+      env = Faraday::Env.new
+      env.request_headers = { "Authorization" => "Bearer header-secret" }
+      allow(client).to receive(:batch_ingest).and_raise(
+        Langsmith::Client::APIError.new("Request failed", status_code: 403, response_body: { error: env })
+      )
+
+      enqueue_run
+      output = capture_stderr { processor.shutdown }
+
+      expect(output).to include("status: 403")
+      expect(output).not_to include("header-secret")
+      expect(output).not_to include("response_body:")
+    end
+
+    it "shows (default) in the drop line when no tenant is configured" do
+      enqueue_run
+
+      output = capture_stderr { processor.flush }
+
+      expect(output).to include("Dropped 1 run from post_runs batch for tenant (default)")
+    end
+
+    it "requeues a retryable failure whose body is self-referential" do
+      calls = []
+      array = []
+      array << array
+      allow(client).to receive(:batch_ingest) do
+        calls << true
+        raise Langsmith::Client::APIError.new("Request failed", status_code: 500, response_body: array)
+      end
+      enqueue_run
+
+      expect { processor.flush }.not_to raise_error
+      first = calls.length
+      output = capture_stderr { processor.flush }
+
+      expect(output).to include("status: 500")
+      expect(calls.length).to be > first
+    end
+
+    it "logs a valid line and requeues when the tenant has a different encoding" do
+      calls = []
+      allow(client).to receive(:batch_ingest) do
+        calls << true
+        raise Langsmith::Client::APIError.new("Request failed", status_code: 500)
+      end
+      tenant = "tenant".encode(Encoding::UTF_16LE)
+      processor.enqueue_create(Langsmith::Run.new(name: "x", tenant_id: tenant))
+
+      expect { processor.flush }.not_to raise_error
+      first = calls.length
+      output = capture_stderr { processor.flush }
+
+      expect(output).to include("Failed to send post_runs for tenant")
+      expect(calls.length).to be > first
+    end
+  end
+
+  describe "client-specific key redaction" do
+    let(:global_key) { "global.secret.key" }
+    let(:client_key) { "custom.secret.key" }
+    let(:endpoint) { "https://api.smith.langchain.com" }
+    let(:client) { Langsmith::Client.new(api_key: client_key, endpoint: endpoint, max_retries: 0) }
+    let(:processor) { described_class.new(client: client, batch_size: 100, flush_interval: 60) }
+
+    before do
+      Langsmith.configure do |config|
+        config.api_key = global_key
+        config.endpoint = endpoint
+        config.max_retries = 0
+      end
+      allow(client).to receive(:batch_ingest).and_call_original
+    end
+
+    def capture_stderr
+      original = $stderr
+      $stderr = StringIO.new
+      yield
+      $stderr.string
+    ensure
+      $stderr = original
+    end
+
+    def log_failure(body, status)
+      stub_request(:post, "#{endpoint}/runs/batch")
+        .to_return(status: status, body: body, headers: { "Content-Type" => "application/json" })
+      processor.enqueue_create(Langsmith::Run.new(name: "x"))
+      capture_stderr do
+        processor.flush
+        processor.shutdown
+      end
+    end
+
+    it "redacts both keys from a 403 log" do
+      output = log_failure({ error: "bad key #{client_key} and #{global_key}" }.to_json, 403)
+
+      expect(output).to include("status: 403")
+      expect(output).not_to include(client_key)
+      expect(output).not_to include(global_key)
+    end
+
+    it "redacts both keys and logs the body once on a 422" do
+      output = log_failure({ error: "bad key #{client_key} and #{global_key}" }.to_json, 422)
+      counts = output.lines.grep(/Failed to send/).map { |line| line.scan("bad key [REDACTED] and [REDACTED]").length }
+
+      expect(counts).not_to be_empty
+      expect(counts).to all(eq(1))
+      expect(output).not_to include(client_key)
+      expect(output).not_to include(global_key)
+      expect(output).not_to include("response_body:")
+    end
+
+    context "with a binary client key" do
+      let(:client_key) { "custom.secret\xff".b }
+
+      it "does not log the key" do
+        stub_request(:post, "#{endpoint}/runs/batch")
+          .to_return(status: 403, body: "bad key custom.secret\xff".b,
+                     headers: { "Content-Type" => "text/plain" })
+        processor.enqueue_create(Langsmith::Run.new(name: "x"))
+
+        output = capture_stderr do
+          processor.flush
+          processor.shutdown
+        end
+
+        expect(output).to include("status: 403")
+        expect(output).not_to include("custom.secret")
+      end
+    end
+  end
+
   describe "buffer cap" do
     it "drops oldest entries when exceeding max_pending_entries" do # rubocop:disable RSpec/ExampleLength
       capped_processor = described_class.new(client: client, batch_size: 5, flush_interval: 0.05,

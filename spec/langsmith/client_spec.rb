@@ -510,6 +510,102 @@ RSpec.describe Langsmith::Client do
     end
   end
 
+  describe "HTTP error details" do
+    let(:json_headers) { { "Content-Type" => "application/json" } }
+
+    def stub_batch_failure(status:, body:, headers: json_headers)
+      stub_request(:post, "#{endpoint}/runs/batch")
+        .to_return(status: status, body: body, headers: headers)
+    end
+
+    def api_error
+      client.batch_ingest(post_runs: [{ name: "x" }])
+      nil
+    rescue Langsmith::Client::APIError => e
+      e
+    end
+
+    it "raises a dedicated message for an org-scoped key with a JSON body" do
+      stub_batch_failure(status: 403, body: '{"error":"org_scoped_key_requires_workspace"}')
+
+      error = api_error
+
+      expect(error.message).to include("org-scoped")
+      expect(error.message).to include("tenant_id")
+      expect(error.status_code).to eq(403)
+      expect(error.response_body).to eq({ error: "org_scoped_key_requires_workspace" })
+    end
+
+    it "detects an org-scoped key in a non-JSON string body" do
+      stub_batch_failure(status: 403, body: '{"error":"org_scoped_key_requires_workspace"}',
+                         headers: { "Content-Type" => "text/plain" })
+
+      error = api_error
+
+      expect(error.message).to include("org-scoped")
+      expect(error.response_body).to be_a(String)
+    end
+
+    it "raises a Forbidden message for a generic 403" do
+      stub_batch_failure(status: 403, body: '{"error":"Forbidden"}')
+
+      error = api_error
+
+      expect(error.message).to include("Forbidden")
+      expect(error.status_code).to eq(403)
+      expect(error.response_body).to eq({ error: "Forbidden" })
+    end
+
+    {
+      400 => "Bad request",
+      409 => "Conflict",
+      413 => "Payload too large: reduce the batch size"
+    }.each do |status, message|
+      it "raises a clear message for #{status}" do
+        stub_batch_failure(status: status, body: '{"error":"nope"}')
+
+        error = api_error
+
+        expect(error.message).to include(message)
+        expect(error.status_code).to eq(status)
+        expect(error.response_body).to eq({ error: "nope" })
+      end
+    end
+
+    it "includes the status for an unhandled status" do
+      stub_batch_failure(status: 418, body: '{"error":"teapot"}')
+
+      error = api_error
+
+      expect(error.message).to include("HTTP status 418")
+      expect(error.status_code).to eq(418)
+    end
+
+    it "bounds the 422 message excerpt but keeps the raw body" do
+      long = "x" * 1000
+      stub_batch_failure(status: 422, body: { error: long }.to_json)
+
+      error = api_error
+
+      expect(error.message).to include("Unprocessable entity:")
+      expect(error.message).to include("...(truncated)")
+      expect(error.message.length).to be < 600
+      expect(error.response_body).to eq({ error: long })
+    end
+
+    it "redacts the API key and LangSmith tokens in the 422 message" do
+      body = { error: "key #{api_key} token lsv2_pt_abcdef012345" }.to_json
+      stub_batch_failure(status: 422, body: body)
+
+      error = api_error
+
+      expect(error.message).to include("[REDACTED]")
+      expect(error.message).not_to include(api_key)
+      expect(error.message).not_to include("lsv2_pt_abcdef012345")
+      expect(error.response_body).to eq({ error: "key #{api_key} token lsv2_pt_abcdef012345" })
+    end
+  end
+
   describe "error handling" do
     let(:run) { Langsmith::Run.new(name: "test_run") }
 

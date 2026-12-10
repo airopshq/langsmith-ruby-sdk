@@ -6,6 +6,7 @@ require "faraday/retry"
 require "json"
 require "time"
 
+require_relative "client/error_details"
 require_relative "client/datasets"
 require_relative "client/examples"
 require_relative "client/feedback"
@@ -18,19 +19,36 @@ module Langsmith
   class Client
     # Raised when API requests fail.
     class APIError < Langsmith::Error
+      # Sentinel distinguishing an omitted `body_excerpt:` from an explicitly nil excerpt.
+      # An explicit nil means "no safe excerpt could be built", so it is never recomputed.
+      NOT_GIVEN = Object.new.freeze
+
       # @return [Integer, nil] HTTP status code
       attr_reader :status_code
 
       # @return [Hash, String, nil] response body
       attr_reader :response_body
 
+      # Returns a bounded, redacted excerpt of the response body.
+      # Precomputed by {Client#handle_response}; custom clients that only pass a raw
+      # `response_body` get a lazy excerpt computed with the configured API key.
+      #
+      # @return [String, nil]
+      def body_excerpt
+        return @body_excerpt unless @body_excerpt.equal?(NOT_GIVEN)
+
+        ErrorDetails.body_excerpt(@response_body, redact: [Langsmith.configuration.api_key])
+      end
+
       # @param message [String] error message
       # @param status_code [Integer, nil] HTTP status code
       # @param response_body [Hash, String, nil] response body
-      def initialize(message, status_code: nil, response_body: nil)
+      # @param body_excerpt [String, nil] precomputed, already-redacted body excerpt
+      def initialize(message, status_code: nil, response_body: nil, body_excerpt: NOT_GIVEN)
         super(message)
         @status_code = status_code
         @response_body = response_body
+        @body_excerpt = body_excerpt
       end
     end
 
@@ -48,6 +66,26 @@ module Langsmith
 
     # Upper bound for retry sleeps, including a server-sent `Retry-After`.
     MAX_RETRY_INTERVAL = 30
+
+    # Error body field that signals an org-scoped key used without a workspace.
+    ORG_SCOPED_KEY_ERROR = "org_scoped_key_requires_workspace"
+
+    # Messages for statuses that do not need the response body to explain themselves.
+    STATUS_MESSAGES = {
+      400 => "Bad request",
+      401 => "Unauthorized: Invalid API key",
+      404 => "Not found",
+      409 => "Conflict",
+      413 => "Payload too large: reduce the batch size or run size",
+      429 => "Rate limited"
+    }.freeze
+
+    ORG_SCOPED_KEY_MESSAGE = "Forbidden: This API key is org-scoped and requires a workspace. " \
+                             "Set config.tenant_id (or LANGSMITH_TENANT_ID), or pass tenant_id:, " \
+                             "to the workspace ID."
+
+    FORBIDDEN_MESSAGE = "Forbidden: the API key is invalid or cannot access this workspace. " \
+                        "Check the API key and the tenant_id (X-Tenant-Id)."
 
     include Datasets
     include Examples
@@ -332,22 +370,54 @@ module Langsmith
     end
 
     def handle_response(response)
-      case response.status
-      when 200..299
-        response.body
-      when 401
-        raise APIError.new("Unauthorized: Invalid API key", status_code: 401, response_body: response.body)
-      when 404
-        raise APIError.new("Not found", status_code: 404, response_body: response.body)
+      status = response.status
+      return response.body if status.between?(200, 299)
+
+      excerpt = body_excerpt(response.body)
+      raise APIError.new(
+        error_message(status, response.body, excerpt),
+        status_code: status,
+        response_body: response.body,
+        body_excerpt: excerpt
+      )
+    end
+
+    def error_message(status, body, excerpt)
+      case status
+      when 403
+        forbidden_message(body)
       when 422
-        raise APIError.new("Unprocessable entity: #{response.body}", status_code: 422, response_body: response.body)
-      when 429
-        raise APIError.new("Rate limited", status_code: 429, response_body: response.body)
+        excerpt ? "Unprocessable entity: #{excerpt}" : "Unprocessable entity"
       when 500..599
-        raise APIError.new("Server error", status_code: response.status, response_body: response.body)
+        "Server error"
       else
-        raise APIError.new("Request failed", status_code: response.status, response_body: response.body)
+        STATUS_MESSAGES.fetch(status) { "Request failed with HTTP status #{status}" }
       end
+    end
+
+    def forbidden_message(body)
+      org_scoped_key_error?(body) ? ORG_SCOPED_KEY_MESSAGE : FORBIDDEN_MESSAGE
+    end
+
+    # The body may be a symbolized Hash (Faraday JSON), a String-keyed Hash or a raw JSON String.
+    def org_scoped_key_error?(body)
+      body_error(body) == ORG_SCOPED_KEY_ERROR
+    rescue StandardError
+      false
+    end
+
+    def body_error(body)
+      case body
+      when Hash
+        body[:error] || body["error"]
+      when String
+        parsed = JSON.parse(body)
+        parsed.is_a?(Hash) ? (parsed["error"] || parsed[:error]) : nil
+      end
+    end
+
+    def body_excerpt(body)
+      ErrorDetails.body_excerpt(body, redact: [Langsmith.configuration.api_key, @api_key])
     end
   end
 end

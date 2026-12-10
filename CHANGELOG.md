@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `embedding` run type: `Langsmith.trace(..., run_type: "embedding")` and
   `Run.new(name: "embed", run_type: "embedding")` no longer raise `ArgumentError`. `Run::VALID_RUN_TYPES` now matches
   LangSmith's `RunTypeEnum`.
+- `Langsmith.trace(process_outputs:)` and `RunTree#execute(process_outputs:)` accept a callable that formats the
+  block's return value into the outputs Hash (for example, an LLM run returning a domain object). It runs only when
+  the block did not set outputs explicitly.
 
 ### Changed
 
@@ -74,6 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `total_tokens: 0`. An explicit `total_tokens:` wins; a call with input/output counts recomputes `total_tokens` from
   the merged counts, and a call with neither keeps the stored total (filling it in only when missing but counts are
   known). Empty detail hashes are no longer written, and nested detail values are deep-copied.
+- Outputs set explicitly in the block (`run.outputs = ...`, `RunTree#set_outputs`) are no longer overwritten with
+  `{ result: block_value }` when the trace finishes, while the block's return value is still returned. (#16)
 
 ## [0.4.1] - 2026-11-10
 

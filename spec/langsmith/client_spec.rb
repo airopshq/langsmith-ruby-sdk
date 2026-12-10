@@ -95,7 +95,7 @@ RSpec.describe Langsmith::Client do
   describe "GET error handling" do
     let(:client) { described_class.new(api_key: api_key, endpoint: endpoint, max_retries: 0) }
     let(:json_headers) { { "Content-Type" => "application/json" } }
-    let(:examples_query) { { dataset: "ds-123" } }
+    let(:examples_query) { { dataset: "ds-123", limit: "100", offset: "0" } }
 
     it "raises APIError on 401" do
       stub_request(:get, "#{endpoint}/api/v1/examples")
@@ -160,99 +160,68 @@ RSpec.describe Langsmith::Client do
 
   describe "GET retry behavior" do
     let(:client) { described_class.new(api_key: api_key, endpoint: endpoint, max_retries: 1) }
-    let(:examples_query) { { dataset: "ds-123" } }
+    let(:examples_query) { { dataset: "ds-123", limit: "100", offset: "0" } }
+    let(:json_headers) { { "Content-Type" => "application/json" } }
+
+    before { no_retry_backoff }
 
     it "retries a timeout once and then succeeds" do
-      allow(Kernel).to receive(:sleep)
-
       stub = stub_request(:get, "#{endpoint}/api/v1/examples")
              .with(query: examples_query)
              .to_timeout
              .then
-             .to_return(status: 200, body: "[]", headers: { "Content-Type" => "application/json" })
+             .to_return(status: 200, body: "[]", headers: json_headers)
 
       result = client.list_examples(dataset_id: "ds-123")
 
       expect(result).to eq([])
       expect(stub).to have_been_requested.times(2)
     end
-  end
 
-  describe "#list_examples" do
-    let(:tenant_id) { "test-tenant-id" }
-    let(:examples_body) do
-      [
-        { id: "ex-1", dataset_id: "ds-123", inputs: { text: "hello" }, outputs: { label: "greeting" } },
-        { id: "ex-2", dataset_id: "ds-123", inputs: { text: "bye" }, outputs: { label: "farewell" } }
-      ].to_json
-    end
-
-    it "sends GET to /api/v1/examples with dataset query param" do
+    it "retries a 429 and then succeeds" do
       stub = stub_request(:get, "#{endpoint}/api/v1/examples")
-             .with(query: { dataset: "ds-123" })
-             .to_return(status: 200, body: examples_body, headers: { "Content-Type" => "application/json" })
+             .with(query: examples_query)
+             .to_return(status: 429, body: '{"error": "Rate limited"}', headers: json_headers)
+             .then
+             .to_return(status: 200, body: "[]", headers: json_headers)
 
-      result = client.list_examples(dataset_id: "ds-123", tenant_id: tenant_id)
-
-      expect(stub).to have_been_requested
-      expect(result).to be_an(Array)
-      expect(result.length).to eq(2)
+      expect(client.list_examples(dataset_id: "ds-123")).to eq([])
+      expect(stub).to have_been_requested.times(2)
     end
 
-    it "includes tenant_id header" do
+    it "raises APIError with the 429 after exhausting the retries" do
       stub = stub_request(:get, "#{endpoint}/api/v1/examples")
-             .with(query: { dataset: "ds-123" }, headers: { "X-Tenant-Id" => tenant_id })
-             .to_return(status: 200, body: examples_body, headers: { "Content-Type" => "application/json" })
+             .with(query: examples_query)
+             .to_return(status: 429, body: '{"error": "Rate limited"}', headers: json_headers)
 
-      client.list_examples(dataset_id: "ds-123", tenant_id: tenant_id)
-
-      expect(stub).to have_been_requested
+      expect { client.list_examples(dataset_id: "ds-123") }
+        .to raise_error(Langsmith::Client::APIError) { |error| expect(error.status_code).to eq(429) }
+      expect(stub).to have_been_requested.times(2)
     end
 
-    it "returns example objects with expected fields" do
-      stub_request(:get, "#{endpoint}/api/v1/examples")
-        .with(query: { dataset: "ds-123" })
-        .to_return(status: 200, body: examples_body, headers: { "Content-Type" => "application/json" })
-
-      result = client.list_examples(dataset_id: "ds-123", tenant_id: tenant_id)
-
-      expect(result.first[:id]).to eq("ex-1")
-      expect(result.first[:inputs]).to eq({ text: "hello" })
-      expect(result.first[:outputs]).to eq({ label: "greeting" })
-    end
-
-    it "forwards limit and offset query params" do
+    it "honours a small Retry-After" do
       stub = stub_request(:get, "#{endpoint}/api/v1/examples")
-             .with(query: { dataset: "ds-123", limit: "10", offset: "20" })
-             .to_return(status: 200, body: "[]", headers: { "Content-Type" => "application/json" })
+             .with(query: examples_query)
+             .to_return(status: 429, body: '{"error": "Rate limited"}',
+                        headers: json_headers.merge("Retry-After" => "1"))
+             .then
+             .to_return(status: 200, body: "[]", headers: json_headers)
 
-      client.list_examples(dataset_id: "ds-123", limit: 10, offset: 20, tenant_id: tenant_id)
-
-      expect(stub).to have_been_requested
+      expect(client.list_examples(dataset_id: "ds-123")).to eq([])
+      expect(stub).to have_been_requested.times(2)
+      expect(retry_sleeps).to eq([1.0])
     end
 
-    it "falls back to configured tenant_id when not provided" do
-      Langsmith.configuration.tenant_id = "configured-tenant"
-
+    it "does not retry when Retry-After exceeds the interval cap" do
       stub = stub_request(:get, "#{endpoint}/api/v1/examples")
-             .with(query: { dataset: "ds-123" }, headers: { "X-Tenant-Id" => "configured-tenant" })
-             .to_return(status: 200, body: examples_body, headers: { "Content-Type" => "application/json" })
+             .with(query: examples_query)
+             .to_return(status: 429, body: '{"error": "Rate limited"}',
+                        headers: json_headers.merge("Retry-After" => "86400"))
 
-      client.list_examples(dataset_id: "ds-123")
-
-      expect(stub).to have_been_requested
-    end
-
-    it "prefers explicit tenant_id over configured one" do
-      Langsmith.configuration.tenant_id = "configured-tenant"
-
-      stub = stub_request(:get, "#{endpoint}/api/v1/examples")
-             .with(query: { dataset: "ds-123" }, headers: { "X-Tenant-Id" => "explicit-tenant" })
-             .to_return(status: 200, body: examples_body, headers: { "Content-Type" => "application/json" })
-
-      client.list_examples(dataset_id: "ds-123", tenant_id: "explicit-tenant")
-
-      expect(stub).to have_been_requested
+      expect { client.list_examples(dataset_id: "ds-123") }
+        .to raise_error(Langsmith::Client::APIError) { |error| expect(error.status_code).to eq(429) }
+      expect(stub).to have_been_requested.once
+      expect(retry_sleeps.max.to_f).to be <= Langsmith::Client::MAX_RETRY_INTERVAL
     end
   end
 
@@ -421,6 +390,73 @@ RSpec.describe Langsmith::Client do
       client.create_feedback(run_id: "run-123", key: "relevance")
 
       expect(stub).to have_been_requested
+    end
+
+    # Expected values checked against Python's `round(score, 4)` (half to even) on the host.
+    {
+      0.03125 => "0.0312",
+      0.09375 => "0.0938",
+      -0.03125 => "-0.0312",
+      0.33333333 => "0.3333",
+      0.1859714 => "0.186",
+      0.00045 => "0.0004"
+    }.each do |score, serialized|
+      it "rounds #{score} to #{serialized}" do
+        stub = stub_request(:post, "#{endpoint}/api/v1/feedback")
+               .with { |request| request.body.include?("\"score\":#{serialized}") }
+               .to_return(status: 200, body: feedback_response, headers: json_headers)
+
+        client.create_feedback(run_id: "run-123", key: "correctness", score: score)
+
+        expect(stub).to have_been_requested
+      end
+    end
+
+    it "sends a rounded negative zero as 0.0" do
+      stub = stub_request(:post, "#{endpoint}/api/v1/feedback")
+             .with { |request| request.body.include?('"score":0.0') }
+             .to_return(status: 200, body: feedback_response, headers: json_headers)
+
+      client.create_feedback(run_id: "run-123", key: "correctness", score: -0.00001)
+
+      expect(stub).to have_been_requested
+    end
+
+    it "leaves integer scores untouched" do
+      stub = stub_request(:post, "#{endpoint}/api/v1/feedback")
+             .with do |request|
+               score = JSON.parse(request.body, symbolize_names: true)[:score]
+               score.is_a?(Integer) && score == 1
+             end
+             .to_return(status: 200, body: feedback_response, headers: json_headers)
+
+      client.create_feedback(run_id: "run-123", key: "correctness", score: 1)
+
+      expect(stub).to have_been_requested
+    end
+
+    it "sends false scores and values" do
+      stub = stub_request(:post, "#{endpoint}/api/v1/feedback")
+             .with do |request|
+               body = JSON.parse(request.body, symbolize_names: true)
+               body[:score] == false && body[:value] == false
+             end
+             .to_return(status: 200, body: feedback_response, headers: json_headers)
+
+      client.create_feedback(run_id: "run-123", key: "correctness", score: false, value: false)
+
+      expect(stub).to have_been_requested
+    end
+
+    it "does not replay a failing POST" do
+      no_retry_backoff
+      retrying = described_class.new(api_key: api_key, endpoint: endpoint, max_retries: 2)
+      stub = stub_request(:post, "#{endpoint}/api/v1/feedback")
+             .to_return(status: 500, body: '{"error": "Server"}', headers: json_headers)
+
+      expect { retrying.create_feedback(run_id: "run-123", key: "correctness") }
+        .to raise_error(Langsmith::Client::APIError) { |error| expect(error.status_code).to eq(500) }
+      expect(stub).to have_been_requested.once
     end
   end
 

@@ -4,6 +4,13 @@ require "faraday"
 require "faraday/net_http_persistent"
 require "faraday/retry"
 require "json"
+require "time"
+
+require_relative "client/datasets"
+require_relative "client/examples"
+require_relative "client/feedback"
+require_relative "client/projects"
+require_relative "client/runs"
 
 module Langsmith
   # HTTP client for communicating with the LangSmith API.
@@ -33,6 +40,15 @@ module Langsmith
     ].freeze
 
     RETRY_STATUSES = [429, 500, 502, 503, 504].freeze
+
+    # Largest page size accepted by the LangSmith API.
+    MAX_PAGE_SIZE = 100
+
+    include Datasets
+    include Examples
+    include Feedback
+    include Projects
+    include Runs
 
     # Creates a new Client instance.
     #
@@ -84,22 +100,6 @@ module Langsmith
       post("/runs/batch", payload, tenant_id: tenant_id)
     end
 
-    # List examples from a LangSmith dataset.
-    #
-    # @param dataset_id [String] the dataset ID to fetch examples from
-    # @param limit [Integer, nil] max number of examples to return (API max: 100)
-    # @param offset [Integer, nil] number of examples to skip
-    # @param tenant_id [String, nil] tenant ID (falls back to configured tenant_id)
-    # @return [Array<Hash>] array of example objects
-    # @raise [APIError] if the request fails
-    def list_examples(dataset_id:, limit: nil, offset: nil, tenant_id: nil)
-      params = { dataset: dataset_id }
-      params[:limit] = limit if limit
-      params[:offset] = offset if offset
-
-      get("/api/v1/examples", params: params, tenant_id: resolve_tenant_id(tenant_id))
-    end
-
     # Create a new experiment (tracer session) linked to a dataset.
     #
     # @param name [String] experiment name
@@ -134,19 +134,23 @@ module Langsmith
 
     # Create feedback (a score/annotation) on a run.
     #
+    # Float scores are rounded to 4 decimal places (a result of -0.0 is sent as 0.0)
+    # because LangSmith rejects more precise scores. Integers and booleans are sent as
+    # given (including `false`); nil scores, values and comments are omitted.
+    #
     # @param run_id [String] UUID of the run to attach feedback to
     # @param key [String] metric name (e.g. "correctness")
     # @param score [Numeric, nil] numeric score (typically 0.0-1.0)
-    # @param value [String, nil] categorical value (alternative to score)
+    # @param value [String, Boolean, nil] categorical value (alternative to score)
     # @param comment [String, nil] explanation or reasoning
     # @param tenant_id [String, nil] tenant ID (falls back to configured tenant_id)
     # @return [Hash] the created feedback object
     # @raise [APIError] if the request fails
     def create_feedback(run_id:, key:, score: nil, value: nil, comment: nil, tenant_id: nil)
       payload = { run_id: run_id, key: key }
-      payload[:score] = score if score
-      payload[:value] = value if value
-      payload[:comment] = comment if comment
+      payload[:score] = format_score(score) unless score.nil?
+      payload[:value] = value unless value.nil?
+      payload[:comment] = comment unless comment.nil?
 
       post("/api/v1/feedback", payload, tenant_id: resolve_tenant_id(tenant_id))
     end
@@ -167,14 +171,108 @@ module Langsmith
       tenant_id || Langsmith.configuration.tenant_id
     end
 
+    # Truncate float scores to the 4 decimals LangSmith accepts, normalizing -0.0.
+    def format_score(score)
+      return score unless score.is_a?(Float)
+
+      rounded = score.round(4)
+      rounded.zero? ? 0.0 : rounded
+    end
+
+    # Send a Time as ISO-8601 UTC with microsecond precision; pass Strings through.
+    def format_time(value)
+      value.is_a?(Time) ? value.utc.iso8601(6) : value
+    end
+
+    # Return the first row whose :name matches exactly, or raise a 404 APIError.
+    def find_by_name(path, name, kind, params: {}, tenant_id: nil)
+      rows = get(path, params: params.merge(name: name, limit: MAX_PAGE_SIZE), tenant_id: tenant_id)
+      row = rows.find { |candidate| candidate[:name] == name }
+      return row if row
+
+      raise APIError.new("#{kind} \"#{name}\" not found", status_code: 404)
+    end
+
+    # Resolve the runs `session` filter, looking the project up by name when needed.
+    def resolve_project_ids(project_id, project_name, tenant_id)
+      return Array(project_id) unless project_id.nil?
+      return nil if project_name.nil?
+
+      [read_project(project_name: project_name, tenant_id: tenant_id)[:id]]
+    end
+
+    # Wrap a String-or-Array parameter into an Array, passing nil through.
+    def array_or_nil(value)
+      value.nil? ? nil : Array(value)
+    end
+
+    # Fetch every page (offset based) until the rows run out or `limit` is reached.
+    def paginate(path, params:, limit:, offset: nil, tenant_id: nil)
+      page_size = [limit || MAX_PAGE_SIZE, MAX_PAGE_SIZE].min
+      rows = []
+      start = offset || 0
+
+      loop do
+        page = get(path, params: params.merge(limit: page_size, offset: start), tenant_id: tenant_id)
+        rows.concat(page)
+        break if page.length < page_size || (limit && rows.length >= limit)
+
+        start += page.length
+      end
+
+      limit ? rows.first(limit) : rows
+    end
+
+    # Follow `cursors.next` until it runs out, a page is empty, or `limit` is reached.
+    def paginate_cursor(path, body:, limit:, tenant_id: nil)
+      page_size = [limit || MAX_PAGE_SIZE, MAX_PAGE_SIZE].min
+      rows = []
+      cursor = nil
+
+      loop do
+        payload = body.merge(limit: page_size)
+        payload[:cursor] = cursor if cursor
+        page, cursor = cursor_page(post(path, payload, tenant_id: tenant_id))
+        rows.concat(page)
+        break if cursor.nil? || page.empty? || (limit && rows.length >= limit)
+      end
+
+      limit ? rows.first(limit) : rows
+    end
+
+    # Runs query responses wrap the rows in `{ runs:, cursors: }`; tolerate a bare array.
+    def cursor_page(response)
+      return [response, nil] if response.is_a?(Array)
+      return [[], nil] unless response.is_a?(Hash)
+
+      [response[:runs] || [], response.dig(:cursors, :next)]
+    end
+
     def get(path, params: {}, tenant_id: nil)
-      response = connection.get(path, params) do |req|
+      request(:get, path, params, tenant_id: tenant_id)
+    end
+
+    def post(path, body, tenant_id: nil)
+      request(:post, path, body, tenant_id: tenant_id)
+    end
+
+    def patch(path, body, tenant_id: nil)
+      request(:patch, path, body, tenant_id: tenant_id)
+    end
+
+    def delete(path, tenant_id: nil)
+      request(:delete, path, tenant_id: tenant_id)
+    end
+
+    def request(method, path, payload = nil, tenant_id: nil)
+      response = connection.public_send(method, path, payload) do |req|
         req.headers["X-Tenant-Id"] = tenant_id if tenant_id
       end
       handle_response(response)
     rescue Faraday::ConnectionFailed, Faraday::TimeoutError => e
       raise APIError, "Network error: #{e.message}"
     rescue Faraday::Error => e
+      # Raised by retry middleware when retries are exhausted
       raise APIError, "Request failed: #{e.message}" unless e.respond_to?(:response) && e.response
 
       handle_response(e.response)
@@ -197,37 +295,11 @@ module Langsmith
 
         f.options.timeout = @timeout
         f.options.open_timeout = @timeout
+        # LangSmith (FastAPI) expects repeated params (`id=a&id=b`), not `id[]=a`.
+        f.options.params_encoder = Faraday::FlatParamsEncoder
 
         f.adapter :net_http_persistent
       end
-    end
-
-    def post(path, body, tenant_id: nil)
-      response = connection.post(path, body) do |req|
-        req.headers["X-Tenant-Id"] = tenant_id if tenant_id
-      end
-      handle_response(response)
-    rescue Faraday::ConnectionFailed, Faraday::TimeoutError => e
-      raise APIError, "Network error: #{e.message}"
-    rescue Faraday::Error => e
-      # Raised by retry middleware when retries are exhausted
-      raise APIError, "Request failed: #{e.message}" unless e.respond_to?(:response) && e.response
-
-      handle_response(e.response)
-    end
-
-    def patch(path, body, tenant_id: nil)
-      response = connection.patch(path, body) do |req|
-        req.headers["X-Tenant-Id"] = tenant_id if tenant_id
-      end
-      handle_response(response)
-    rescue Faraday::ConnectionFailed, Faraday::TimeoutError => e
-      raise APIError, "Network error: #{e.message}"
-    rescue Faraday::Error => e
-      # Raised by retry middleware when retries are exhausted
-      raise APIError, "Request failed: #{e.message}" unless e.respond_to?(:response) && e.response
-
-      handle_response(e.response)
     end
 
     def handle_response(response)

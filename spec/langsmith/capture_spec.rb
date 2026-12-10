@@ -230,9 +230,12 @@ RSpec.describe Langsmith::Capture do
   end
 
   describe ".start / .stop" do
-    # Runs capture A and capture B in two threads: A starts first, B starts
-    # while A is active, then A ends before B (out of LIFO order).
+    # Runs capture A and capture B in two threads: A is guaranteed to enter its
+    # capture first (it signals a_started from inside the block before B starts
+    # capturing), then B starts while A is active, and A ends before B, so the
+    # first stop removes a processor that is not the last one registered.
     def overlapping_capture_results
+      a_started = Queue.new
       b_started = Queue.new
       both_traced = Queue.new
       a_stopped = Queue.new
@@ -241,6 +244,7 @@ RSpec.describe Langsmith::Capture do
       threads = [
         Thread.new do
           results[:a] = Langsmith.capture_runs do
+            a_started << true
             b_started.pop
             Langsmith.trace("both") { 1 }
             both_traced << true
@@ -248,6 +252,7 @@ RSpec.describe Langsmith::Capture do
           a_stopped << true
         end,
         Thread.new do
+          a_started.pop
           results[:b] = Langsmith.capture_runs do
             b_started << true
             both_traced.pop

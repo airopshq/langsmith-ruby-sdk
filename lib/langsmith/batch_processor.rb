@@ -2,6 +2,7 @@
 
 require "concurrent"
 require_relative "batch_processor/error_classifier"
+require_relative "batch_processor/failure_message"
 
 module Langsmith
   # Background processor that batches trace runs and sends them to LangSmith.
@@ -311,7 +312,8 @@ module Langsmith
     def log_dropped_batch(tenant_id, param_key, count, error)
       runs = count == 1 ? "1 run" : "#{count} runs"
       status = error.respond_to?(:status_code) ? error.status_code : nil
-      message = "Dropped #{runs} from #{param_key} batch for tenant #{tenant_id}: " \
+      tenant = FailureMessage.tenant_label(tenant_id)
+      message = "Dropped #{runs} from #{param_key} batch for tenant #{tenant}: " \
                 "error is not retryable (status #{status || "none"})"
       log_error(message, force: true)
     end
@@ -323,7 +325,7 @@ module Langsmith
       @client.batch_ingest(**params)
       nil
     rescue Client::APIError => e
-      log_error("Failed to send #{param_key} for tenant #{tenant_id}: #{e.message}", force: true)
+      log_error(send_failure_message(param_key, tenant_id, e), force: true)
       e
     rescue StandardError => e
       # Force logging so unexpected failures don't silently drop traces
@@ -380,6 +382,10 @@ module Langsmith
       log_error(
         "Dropped run entry due to max_pending_entries cap (type: #{entry[:type]}, tenant: #{entry[:tenant_id]})"
       )
+    end
+
+    def send_failure_message(param_key, tenant_id, error)
+      FailureMessage.build(param_key, tenant_id, error)
     end
 
     def log_error(message, force: false)

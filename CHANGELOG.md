@@ -79,6 +79,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   known). Empty detail hashes are no longer written, and nested detail values are deep-copied.
 - Outputs set explicitly in the block (`run.outputs = ...`, `RunTree#set_outputs`) are no longer overwritten with
   `{ result: block_value }` when the trace finishes, while the block's return value is still returned. (#16)
+- Batch send-failure log lines now include the HTTP status and a short, redacted excerpt of the response body. Both
+  the send-failure and drop lines show `(default)` instead of an empty `tenant :` when no tenant is configured.
+- `Client` errors now have a dedicated 403 message for `org_scoped_key_requires_workspace` that points at `tenant_id` /
+  `LANGSMITH_TENANT_ID`, a clear generic 403, and explicit 400/409/413 messages. Unhandled statuses include the status,
+  422 body excerpts are bounded and redacted, and `APIError#status_code` / `#response_body` are unchanged; a new
+  optional `APIError#body_excerpt` exposes the redacted excerpt.
 
 ## [0.4.1] - 2026-11-10
 

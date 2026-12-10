@@ -77,12 +77,24 @@ module Langsmith
     # @param extra [Hash] Extra data (e.g., token usage)
     # @param tenant_id [String] Tenant ID for multi-tenant scenarios (overrides global config)
     # @param project [String] Project name for this trace (overrides global config)
+    # @param process_outputs [#call, nil] callable that receives the block's return value and
+    #   returns the outputs to record. Ignored when the block sets outputs explicitly. A Hash is
+    #   recorded unchanged; nil, a Run or a RunTree records no outputs; any other value becomes
+    #   `{ result: value }`. If it raises a StandardError, outputs are dropped and the block's
+    #   value is still returned.
     #
     # @example Basic tracing
     #   Langsmith.trace("my_operation", run_type: "chain") do |run|
     #     run.add_metadata(user_id: "123")
     #     result = do_something()
     #     result
+    #   end
+    #
+    # @example Recording formatted outputs
+    #   Langsmith.trace("llm_call", run_type: "llm", process_outputs: ->(response) {
+    #     { message: response.to_message }
+    #   }) do
+    #     call_llm(prompt) # a domain object; only `message` is uploaded as outputs
     #   end
     #
     # @example Nested traces
@@ -105,7 +117,7 @@ module Langsmith
     # @yield [Run] the run object for adding metadata, events, etc.
     # @return [Object] the return value of the block
     def trace(name, run_type: "chain", inputs: nil, metadata: nil, tags: nil, extra: nil, tenant_id: nil, project: nil,
-              &block)
+              process_outputs: nil, &block)
       run_tree = RunTree.new(
         name: name,
         run_type: run_type,
@@ -117,7 +129,7 @@ module Langsmith
         project: project
       )
 
-      run_tree.execute(&block)
+      run_tree.execute(process_outputs: process_outputs, &block)
     end
 
     # Flush all pending traces (blocking).

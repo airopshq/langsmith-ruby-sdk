@@ -49,6 +49,22 @@ RSpec.describe Langsmith do
 
         expect(result).to eq("result")
       end
+
+      it "does not call process_outputs" do
+        process_outputs = ->(value) { { formatted: value } }
+        allow(process_outputs).to receive(:call).and_call_original
+
+        result = described_class.trace("operation", process_outputs: process_outputs) { "result" }
+
+        expect(result).to eq("result")
+        expect(process_outputs).not_to have_received(:call)
+      end
+
+      it "raises ArgumentError for a non-callable process_outputs" do
+        expect do
+          described_class.trace("operation", process_outputs: Object.new) { "result" }
+        end.to raise_error(ArgumentError, /process_outputs/)
+      end
     end
 
     context "when tracing is enabled" do
@@ -107,6 +123,32 @@ RSpec.describe Langsmith do
 
         expect(batch_processor).to have_received(:enqueue_create)
         expect(batch_processor).to have_received(:enqueue_update)
+      end
+
+      it "returns the block value and keeps outputs set in the block (#16)" do
+        captured_run = nil
+        marker = Object.new
+
+        result = described_class.trace("llm call", run_type: "llm") do |run|
+          captured_run = run
+          run.outputs = { message: { role: "assistant", content: "Hi" } }
+          marker
+        end
+
+        expect(result).to be(marker)
+        expect(captured_run.outputs).to eq({ message: { role: "assistant", content: "Hi" } })
+      end
+
+      it "passes process_outputs through to the run" do
+        captured_run = nil
+
+        result = described_class.trace("operation", process_outputs: ->(value) { { formatted: value } }) do |run|
+          captured_run = run
+          "value"
+        end
+
+        expect(result).to eq("value")
+        expect(captured_run.outputs).to eq({ formatted: "value" })
       end
     end
   end

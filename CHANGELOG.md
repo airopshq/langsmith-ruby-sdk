@@ -23,8 +23,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `limit: 0` does the same; a negative `limit:` raises `ArgumentError`.
 - Array query parameters are sent as repeated parameters (`id=a&id=b`), which is what the LangSmith API expects.
 
+### Changed
+
+- `BatchProcessor` now sends at most `batch_size` runs per `batch_ingest` call instead of one huge request per tenant,
+  and on a retryable failure it requeues the failed chunk plus the remaining unsent chunks without attempting them in
+  that flush pass. A non-positive or unset `batch_size` still sends the group as a single batch. `max_pending_entries`
+  now defaults to 10,000 entries (previously unlimited); set `LANGSMITH_MAX_PENDING_ENTRIES` (a positive integer) or
+  `config.max_pending_entries` to change it, and set `config.max_pending_entries = nil` to disable the cap (the
+  environment variable cannot express `nil`). This is a behavior change: when the cap is reached the SDK drops
+  buffered entries to stay under it (entries still in the queue go first), which is not necessarily the oldest run. A
+  traced run normally adds two entries (a create and an update).
+
 ### Fixed
 
+- `BatchProcessor` no longer retries a batch forever when LangSmith rejects it with a non-retryable status (`400`,
+  `401`, `403`, `404`, `409`, `413`, `422`, ...) or an unexpected serialization error. Those batches are attempted
+  once, dropped, and logged once, while network errors, timeouts, `408`, `429` and `5xx` responses are still retried.
 - `Client#list_examples` now pages through the dataset instead of returning only the API's first page: with
   `limit: nil` it returns every example (previously the first 100), `limit: n` returns at most n examples in total
   (`limit > 100` no longer fails with 422), and `offset:` is the starting offset. `Langsmith::Evaluation.run` stops

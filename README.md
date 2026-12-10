@@ -44,6 +44,21 @@ Langsmith.configure do |config|
 end
 ```
 
+### Delivery and failed sends
+
+Traces are buffered and sent in batches. Transient failures — network errors, timeouts, `408`, `429` and `5xx`
+responses — are retried by putting the runs back in the buffer for a later flush pass. Batches rejected for a
+deterministic reason (for example `400`, `401`, `403`, `404`, `409`, `413`, `422`, or a run that cannot be serialized)
+are attempted once, dropped, and logged once with a `[Langsmith] Dropped N runs ...` line, because retrying them would
+fail forever.
+
+Each `batch_ingest` request carries at most `batch_size` runs (default `100`); a non-positive or unset `batch_size`
+sends the group as a single batch, as before. `max_pending_entries` defaults to `10,000` buffered entries (queue plus
+pending; a traced run normally adds two entries, a create and an update). When the cap is reached the SDK drops
+buffered entries to stay under it (entries still in the queue go first), which is not necessarily the oldest run.
+Override it with `LANGSMITH_MAX_PENDING_ENTRIES` (a positive integer) or `config.max_pending_entries`. Set
+`config.max_pending_entries = nil` to disable the cap; the environment variable cannot express `nil`.
+
 ## Usage
 
 ### Block-based Tracing

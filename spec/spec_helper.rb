@@ -25,5 +25,7 @@ RSpec.configure do |config|
 
   config.before do
     Langsmith.reset_configuration!
+    # Some specs push runs onto Context without popping them; start every example clean.
+    Langsmith::Context.clear!
   end
 end

@@ -33,8 +33,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Run#set_token_usage` (and `RunTree#set_token_usage`) accepts `input_token_details:`, `output_token_details:`,
   `input_cost:`, `output_cost:`, `total_cost:`, `input_cost_details:` and `output_cost_details:`, mirroring the
   Python SDK's `UsageMetadata` schema for cache/reasoning token breakdowns and costs.
-- `embedding` run type: `Langsmith.trace(..., run_type: "embedding")` and `Run.new(run_type: "embedding")` no longer
-  raise `ArgumentError`. `Run::VALID_RUN_TYPES` now matches LangSmith's `RunTypeEnum`.
+- `embedding` run type: `Langsmith.trace(..., run_type: "embedding")` and
+  `Run.new(name: "embed", run_type: "embedding")` no longer raise `ArgumentError`. `Run::VALID_RUN_TYPES` now matches
+  LangSmith's `RunTypeEnum`.
 
 ### Changed
 

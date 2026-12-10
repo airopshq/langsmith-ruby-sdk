@@ -57,9 +57,10 @@ RSpec.describe Langsmith::Run do
     end
 
     it "lists every valid run type, including embedding, in the error message" do
-      expect do
-        described_class.new(name: "test", run_type: "invalid")
-      end.to raise_error(ArgumentError, /chain, llm, tool, retriever, embedding, prompt, parser/)
+      expect { described_class.new(name: "test", run_type: "invalid") }.to raise_error(ArgumentError) do |error|
+        listed = error.message.split("Must be one of: ").last.split(", ")
+        expect(listed).to match_array(%w[chain llm tool retriever embedding prompt parser])
+      end
     end
 
     it "accepts all valid run types" do
@@ -78,7 +79,7 @@ RSpec.describe Langsmith::Run do
 
     it "exposes exactly the LangSmith API RunTypeEnum as VALID_RUN_TYPES" do
       # Mirrors RunTypeEnum in https://api.smith.langchain.com/openapi.json
-      expect(described_class::VALID_RUN_TYPES).to eq(
+      expect(described_class::VALID_RUN_TYPES).to match_array(
         %w[chain llm tool retriever embedding prompt parser]
       )
     end

@@ -94,6 +94,122 @@ Langsmith.trace("parent_chain", run_type: "chain") do
 end
 ```
 
+## Distributed Tracing
+
+A trace can continue across process boundaries: a web request can hand it to a Sidekiq job, an eval runner can hand
+it to a script, or a Ruby service can continue a trace started by a Python service.
+
+The parent side exports a plain, JSON-safe context hash or the Python SDK's distributed-tracing headers:
+
+```ruby
+# Process A (e.g. the web request)
+context = Langsmith.current_run.to_context
+# => { "id" => "...", "trace_id" => "...", "dotted_order" => "...",
+#      "session_name" => "my-project" } plus "tenant_id" / "session_id" when set
+MyJob.perform_async(context)
+
+# Or HTTP headers, in the Python SDK format
+headers = Langsmith.current_run.to_headers
+# => { "langsmith-trace" => "2026...uuid.2026...uuid", "baggage" => "langsmith-project=my-project" }
+```
+
+The child side passes whatever it received to `Langsmith.with_parent`:
+
+```ruby
+# Process B (e.g. the Sidekiq worker)
+class MyJob
+  include Sidekiq::Job
+
+  def perform(context)
+    Langsmith.with_parent(context) do |parent|
+      # parent is a Langsmith::RemoteParent (or nil when there is nothing to continue)
+      Langsmith.trace("job", inputs: { parent_id: parent&.id }) do
+        # Child of the remote run: same trace id, dotted-order prefix,
+        # project, tenant and experiment session.
+      end
+    end
+
+    Langsmith.flush # process B is short-lived, flush before it exits
+  end
+end
+```
+
+`with_parent` yields the parsed `Langsmith::RemoteParent` (or `nil` when there is no parent), returns the block's
+value, and restores the previous context stack when the block returns or raises. Inside the block,
+`Langsmith.current_run` returns the `RemoteParent` and `Langsmith.tracing?` is `true`, even before a trace starts.
+
+### Over HTTP
+
+Send the headers produced by `to_headers` with the request. On the receiving side, pass the Rack env, a plain header
+hash, or a hash built from the request headers:
+
+```ruby
+# Rack middleware: Rack env names such as HTTP_LANGSMITH_TRACE are understood
+class LangsmithMiddleware
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    Langsmith.with_parent(env) { @app.call(env) }
+  end
+end
+
+# ActionDispatch/Rails: request.env is a Rack env, so it works the same way.
+Langsmith.with_parent(request.env) { @app.call(env) }
+
+# If you only have a headers object, pass an explicit header hash: depending on
+# the Rails version, request.headers.to_h returns filtered or renamed keys.
+Langsmith.with_parent(
+  "langsmith-trace" => request.headers["langsmith-trace"],
+  "baggage" => request.headers["baggage"]
+) { @app.call(env) }
+```
+
+Header names are matched case-insensitively (`"Langsmith-Trace"`, `"LANGSMITH-TRACE"`, `"HTTP_LANGSMITH_TRACE"`),
+and `"baggage"` / `"HTTP_BAGGAGE"` work the same way.
+
+### Python interop
+
+The context hash is Ruby-specific, but the headers are the Python SDK's `RunTree.to_headers()` format, in both
+directions:
+
+```python
+# Python service
+headers = run_tree.to_headers()  # {"langsmith-trace": ..., "baggage": ...}
+```
+
+`Langsmith.with_parent(headers)` parses those headers, including the percent-encoded `langsmith-project` baggage item.
+
+### Input rules
+
+`Langsmith.with_parent(context)` accepts:
+
+| Input | Behaviour |
+| --- | --- |
+| `nil`, `{}`, or a Hash with no LangSmith keys | No parent. The block runs and traces inside it are root traces. |
+| A context hash from `to_context` (String or Symbol keys) | Validated strictly. A missing or malformed `dotted_order`, an `id` / `trace_id` that does not match it, or a non-String `tenant_id` / `session_name` / `session_id` raises `ArgumentError` before the block runs. |
+| A header hash (contains `langsmith-trace`, any case, Rack env included) | Untrusted, so it never raises: a blank value means no parent, a malformed one logs `[Langsmith] Ignoring invalid langsmith-trace header` and the block runs without a parent. |
+| Anything else (a JSON String, an Array, a `Run`, ...) | `ArgumentError`; parse a serialized context with `JSON.parse` first. |
+
+Unknown keys are ignored so the formats can evolve.
+
+### Tenant, project and session
+
+- **Project**: taken from the parent's `session_name` (context hash) or from the `langsmith-project` baggage item
+  (headers). Children use the parent's project, as they do for in-process parents.
+- **Tenant**: the context hash carries `tenant_id`. Headers do not (the Python format has none), so children use the
+  `tenant_id:` passed to `Langsmith.trace` inside the block, or else `Langsmith.configuration.tenant_id`.
+- **Experiment session**: the context hash carries `session_id`, so children of an evaluation run stay in that
+  experiment. Headers carry no `session_id`. An active evaluation context always wins over the parent's session.
+- **Metadata and tags**: the `langsmith-metadata` and `langsmith-tags` baggage items are not applied to child runs.
+  This SDK does not copy a parent's metadata or tags to children, in-process or across processes.
+
+`Run#to_context` and `RemoteParent#to_context` return `id`, `trace_id`, `dotted_order` and `session_name`, plus
+`tenant_id` and `session_id` when set. The hash has String keys, no nil values, and survives a JSON round trip
+unchanged. A `RemoteParent` can also export headers again with `to_headers`, so a process can forward the parent
+further (its baggage carries only the project).
+
 ## Run Types
 
 Supported run types:

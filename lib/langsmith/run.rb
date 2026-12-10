@@ -3,6 +3,7 @@
 require "securerandom"
 require "time"
 require "json"
+require_relative "usage_metadata"
 
 module Langsmith
   # Represents a single trace run/span in LangSmith.
@@ -175,23 +176,47 @@ module Langsmith
       nil
     end
 
-    # Sets token usage for LLM runs.
-    # Follows the Python SDK pattern: tokens are stored in extra.metadata.usage_metadata
-    # with keys: input_tokens, output_tokens, total_tokens
+    # Sets token usage for LLM runs, merging into any existing usage metadata.
+    # Follows the Python SDK pattern: values are stored in extra.metadata.usage_metadata.
+    #
+    # The supported keys mirror the Python SDK `UsageMetadata` schema: token counts,
+    # token details (for example cache reads and reasoning tokens) and costs.
+    #
+    # Rules:
+    # - Calls merge: previously stored values are kept unless this call sets them.
+    # - Detail hashes are merged key by key; nil entries inside them are ignored.
+    # - A nil keyword means "not given" and leaves any existing value untouched.
+    # - total_tokens defaults to the merged input_tokens + output_tokens when this call
+    #   provides either count; an explicit total_tokens always wins.
+    # - Costs are stored as given and never derived from the other cost values.
     #
     # @param input_tokens [Integer, nil] number of input/prompt tokens
     # @param output_tokens [Integer, nil] number of output/completion tokens
-    # @param total_tokens [Integer, nil] total tokens (calculated if not provided)
+    # @param total_tokens [Integer, nil] total tokens (computed from input + output if not given)
+    # @param input_token_details [Hash, nil] input token breakdown (cache_read, cache_creation, ...)
+    # @param output_token_details [Hash, nil] output token breakdown (reasoning, audio, ...)
+    # @param input_cost [Float, nil] cost of input tokens
+    # @param output_cost [Float, nil] cost of output tokens
+    # @param total_cost [Float, nil] total cost (stored as given, never derived)
+    # @param input_cost_details [Hash, nil] input cost breakdown (cache_read, cache_creation, audio)
+    # @param output_cost_details [Hash, nil] output cost breakdown (reasoning, audio)
     # @return [nil] returns nil to prevent circular reference when used as last line
-    def set_token_usage(input_tokens: nil, output_tokens: nil, total_tokens: nil)
-      calculated_total = total_tokens || ((input_tokens || 0) + (output_tokens || 0))
+    def set_token_usage(input_tokens: nil, output_tokens: nil, total_tokens: nil,
+                        input_token_details: nil, output_token_details: nil,
+                        input_cost: nil, output_cost: nil, total_cost: nil,
+                        input_cost_details: nil, output_cost_details: nil)
+      usage = UsageMetadata.merge(
+        @extra.dig(:metadata, :usage_metadata),
+        input_tokens: input_tokens, output_tokens: output_tokens, total_tokens: total_tokens,
+        input_token_details: input_token_details, output_token_details: output_token_details,
+        input_cost: input_cost, output_cost: output_cost, total_cost: total_cost,
+        input_cost_details: input_cost_details, output_cost_details: output_cost_details
+      )
 
-      @extra[:metadata] ||= {}
-      @extra[:metadata][:usage_metadata] = {
-        input_tokens: input_tokens,
-        output_tokens: output_tokens,
-        total_tokens: calculated_total
-      }.compact
+      if usage
+        @extra[:metadata] ||= {}
+        @extra[:metadata][:usage_metadata] = usage
+      end
 
       nil # Return nil to prevent circular reference if used as last line of trace block
     end

@@ -161,6 +161,183 @@ RSpec.describe Langsmith::Run do
       result = run.set_token_usage(input_tokens: 10, output_tokens: 20)
       expect(result).to be_nil
     end
+
+    it "accepts token details and costs" do
+      run.set_token_usage(
+        input_tokens: 100, output_tokens: 20, total_cost: 0.001,
+        input_token_details: { cache_read: 50 }, output_token_details: { reasoning: 5 }
+      )
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage[:input_token_details]).to eq({ cache_read: 50 })
+      expect(usage[:output_token_details]).to eq({ reasoning: 5 })
+      expect(usage[:total_cost]).to eq(0.001)
+    end
+
+    it "stores token counts, a total override and token details" do
+      run.set_token_usage(
+        input_tokens: 10, output_tokens: 2, total_tokens: 99,
+        input_token_details: { audio: 1, cache_creation: 2, cache_read: 3 },
+        output_token_details: { audio: 4, reasoning: 5 }
+      )
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage[:total_tokens]).to eq(99)
+      expect(usage[:input_token_details]).to eq({ audio: 1, cache_creation: 2, cache_read: 3 })
+      expect(usage[:output_token_details]).to eq({ audio: 4, reasoning: 5 })
+    end
+
+    it "stores cost totals and cost details" do
+      run.set_token_usage(
+        input_cost: 0.1, output_cost: 0.2, total_cost: 0.3,
+        input_cost_details: { audio: 0.01, cache_creation: 0.02, cache_read: 0.03 },
+        output_cost_details: { audio: 0.04, reasoning: 0.05 }
+      )
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect([usage[:input_cost], usage[:output_cost], usage[:total_cost]]).to eq([0.1, 0.2, 0.3])
+      expect(usage[:input_cost_details]).to eq({ audio: 0.01, cache_creation: 0.02, cache_read: 0.03 })
+      expect(usage[:output_cost_details]).to eq({ audio: 0.04, reasoning: 0.05 })
+    end
+
+    it "merges details key by key and replaces scalars across calls" do
+      run.set_token_usage(input_tokens: 10, output_tokens: 5, input_token_details: { cache_read: 3, audio: 1 })
+      run.set_token_usage(input_tokens: 20, input_token_details: { cache_read: 7, cache_creation: 2 })
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage[:input_tokens]).to eq(20)
+      expect(usage[:total_tokens]).to eq(25)
+      expect(usage[:input_token_details]).to eq({ cache_read: 7, audio: 1, cache_creation: 2 })
+    end
+
+    it "merges into a string-keyed usage_metadata written directly" do
+      run.extra[:metadata] = {
+        usage_metadata: { "input_tokens" => 40, "input_token_details" => { "cache_read" => 5 } }
+      }
+      run.set_token_usage(output_tokens: 10, input_token_details: { cache_creation: 2 })
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage[:input_tokens]).to eq(40)
+      expect(usage[:output_tokens]).to eq(10)
+      expect(usage[:total_tokens]).to eq(50)
+      expect(usage[:input_token_details]).to eq({ cache_read: 5, cache_creation: 2 })
+      expect(usage.keys).to all(be_a(Symbol))
+    end
+
+    it "leaves existing values alone when a keyword is nil" do
+      run.set_token_usage(input_tokens: 10, output_tokens: 5, total_cost: 0.5)
+      run.set_token_usage(input_tokens: nil, total_cost: 0.2)
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage[:input_tokens]).to eq(10)
+      expect(usage[:output_tokens]).to eq(5)
+      expect(usage[:total_tokens]).to eq(15)
+      expect(usage[:total_cost]).to eq(0.2)
+    end
+
+    it "drops nil entries inside detail hashes without removing stored ones" do
+      run.set_token_usage(input_token_details: { cache_read: 5, audio: 1 })
+      run.set_token_usage(input_token_details: { cache_read: nil, cache_creation: 2 })
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage[:input_token_details]).to eq({ cache_read: 5, audio: 1, cache_creation: 2 })
+    end
+
+    it "does not write a detail hash that is empty after dropping nils" do
+      run.set_token_usage(input_tokens: 5, input_token_details: { cache_read: 2 })
+      run.set_token_usage(input_token_details: { cache_read: nil })
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage[:input_token_details]).to eq({ cache_read: 2 })
+    end
+
+    it "stores nothing for a no-argument call on a fresh run" do
+      expect(run.set_token_usage).to be_nil
+      expect(run.extra).to eq({})
+    end
+
+    it "does not create usage_metadata for an empty detail hash" do
+      run.set_token_usage(input_cost_details: {})
+      expect(run.extra).to eq({})
+    end
+
+    it "recomputes total from merged input and output across calls" do
+      run.set_token_usage(input_tokens: 10)
+      run.set_token_usage(output_tokens: 5)
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage[:input_tokens]).to eq(10)
+      expect(usage[:total_tokens]).to eq(15)
+    end
+
+    it "treats a missing side as zero when computing total" do
+      run.set_token_usage(input_tokens: 10)
+
+      expect(run.extra.dig(:metadata, :usage_metadata)).to eq({ input_tokens: 10, total_tokens: 10 })
+    end
+
+    it "keeps the stored total when only costs are given" do
+      run.set_token_usage(input_tokens: 10, output_tokens: 5, total_tokens: 99)
+      run.set_token_usage(total_cost: 0.3)
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage[:total_tokens]).to eq(99)
+      expect(usage[:total_cost]).to eq(0.3)
+    end
+
+    it "stores an explicit total_tokens without input or output" do
+      run.set_token_usage(total_tokens: 42)
+
+      expect(run.extra.dig(:metadata, :usage_metadata)).to eq({ total_tokens: 42 })
+    end
+
+    it "does not write total_tokens when no token counts are known" do
+      run.set_token_usage(total_cost: 0.1)
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage).not_to have_key(:total_tokens)
+      expect(usage[:total_cost]).to eq(0.1)
+    end
+
+    it "passes costs through without deriving total_cost" do
+      run.set_token_usage(input_cost: 0.1, output_cost: 0.2)
+
+      usage = run.extra.dig(:metadata, :usage_metadata)
+      expect(usage).not_to have_key(:total_cost)
+      expect(usage[:input_cost]).to eq(0.1)
+    end
+
+    it "raises ArgumentError for non-Hash detail values" do
+      detail_params = %i[input_token_details output_token_details input_cost_details output_cost_details]
+
+      detail_params.each do |param|
+        expect { run.set_token_usage(**{ param => "nope" }) }
+          .to raise_error(ArgumentError, /#{param}/)
+      end
+    end
+
+    it "still rejects unknown keywords" do
+      expect { run.set_token_usage(prompt_tokens: 5) }.to raise_error(ArgumentError, /unknown keyword/)
+    end
+
+    it "does not mutate or alias caller-supplied detail hashes" do
+      details = { cache_read: 3 }
+      run.set_token_usage(input_token_details: details)
+      details[:cache_read] = 999
+      details[:audio] = 1
+
+      stored = run.extra.dig(:metadata, :usage_metadata, :input_token_details)
+      expect(stored).to eq({ cache_read: 3 })
+      expect(stored).not_to be(details)
+    end
+
+    it "serializes details and costs in to_h" do
+      run.set_token_usage(input_tokens: 10, input_token_details: { cache_read: 5 }, total_cost: 0.1)
+
+      usage = run.to_h.dig(:extra, :metadata, :usage_metadata)
+      expect(usage[:input_token_details]).to eq({ cache_read: 5 })
+      expect(usage[:total_cost]).to eq(0.1)
+    end
   end
 
   describe "#set_model" do

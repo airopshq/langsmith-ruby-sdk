@@ -142,6 +142,17 @@ RSpec.describe Langsmith::RunTree do
     end
   end
 
+  describe "#set_token_usage" do
+    it "passes token details and costs through to the run" do
+      run_tree = described_class.new(name: "test")
+      run_tree.set_token_usage(input_tokens: 10, input_token_details: { cache_read: 5 }, total_cost: 0.2)
+
+      usage = run_tree.run.extra.dig(:metadata, :usage_metadata)
+      expect(usage[:input_token_details]).to eq({ cache_read: 5 })
+      expect(usage[:total_cost]).to eq(0.2)
+    end
+  end
+
   describe "evaluation context injection" do
     it "injects both reference_example_id and session_id into root runs" do
       Langsmith::Context.with_evaluation(experiment_id: "exp-1", example_id: "ex-1") do

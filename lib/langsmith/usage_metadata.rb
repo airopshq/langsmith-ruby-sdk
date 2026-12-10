@@ -94,7 +94,8 @@ module Langsmith
 
     # Recursively copies Hash/Array values and mutable Strings so later mutation by
     # the caller or of a previously stored hash cannot change the stored usage
-    # metadata. Frozen values, numbers, booleans and nil are returned as-is.
+    # metadata. Frozen strings and other values (numbers, symbols, booleans, nil)
+    # are returned as-is.
     #
     # @api private
     def deep_dup(value)

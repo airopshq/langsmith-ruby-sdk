@@ -797,6 +797,31 @@ RSpec.describe Langsmith::Context do
 
         expect(Langsmith::Context::Storage.read.owner).to be_nil
       end
+
+      it "installs an empty snapshot as the canonical empty state" do
+        skip "requires Fiber[] storage" unless native_fiber_storage?
+
+        empty = described_class.capture
+        inherited = nil
+        described_class.with(empty) do
+          Thread.new { inherited = Langsmith::Context::Storage.read }.join
+        end
+
+        expect(inherited).to equal(Langsmith::Context::Engine::EMPTY_STATE)
+        expect(inherited.owner).to be_nil
+      end
+
+      it "writes the canonical empty state when popping the last run of an installed snapshot" do
+        run = Langsmith::Run.new(name: "root")
+        described_class.push(run)
+        snapshot = described_class.capture
+
+        described_class.with(snapshot) do
+          described_class.pop
+
+          expect(Langsmith::Context::Storage.read).to equal(Langsmith::Context::Engine::EMPTY_STATE)
+        end
+      end
     end
 
     describe "clear! return value" do

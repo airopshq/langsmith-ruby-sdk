@@ -190,7 +190,10 @@ module Langsmith
         end
 
         def write_state(state)
-          Storage.write(state)
+          # An empty stack with no evaluation carries no information, so always
+          # store the shared ownerless state instead of one holding a Fiber.
+          canonical = state.stack.empty? && state.evaluation.nil? ? EMPTY_STATE : state
+          Storage.write(canonical)
         end
 
         def with_empty_context

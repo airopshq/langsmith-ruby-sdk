@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "concurrent"
+require_relative "run"
 
 module Langsmith
   # An in-memory stand-in for {BatchProcessor} that records the runs it receives.

@@ -52,6 +52,10 @@ module Langsmith
 
     # Wraps every test in an in-memory capture.
     #
+    # The capture starts in `before_setup` before superclass setup runs, so traces
+    # made by `super` are captured, and stops in `after_teardown`, even when
+    # setup or the test raises.
+    #
     # @example
     #   class MyTest < Minitest::Test
     #     include Langsmith::Testing::Minitest
@@ -62,11 +66,12 @@ module Langsmith
     #     end
     #   end
     module Minitest
-      # Starts a capture before the test runs.
+      # Starts a capture before superclass/framework setup runs, so traces made
+      # by `super` are captured too.
       # @return [void]
       def before_setup
-        super
         @__langsmith_capture = Langsmith::Capture.start
+        super
       end
 
       # Stops the capture after teardown, even when the test or teardown raises.

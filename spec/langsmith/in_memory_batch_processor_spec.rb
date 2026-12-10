@@ -88,4 +88,22 @@ RSpec.describe Langsmith::InMemoryBatchProcessor do
 
     expect(processor.runs.size).to eq(200)
   end
+
+  describe "standalone loading" do
+    def run_ruby(code)
+      root = File.expand_path("../..", __dir__)
+      IO.popen([RbConfig.ruby, "-Ilib", "-e", code], chdir: root, err: File::NULL, &:read)
+    end
+
+    it "can be required without requiring langsmith first" do
+      code = <<~RUBY
+        require "langsmith/in_memory_batch_processor"
+        processor = Langsmith::InMemoryBatchProcessor.new
+        processor.enqueue_update(nil)
+        print processor.runs.inspect
+      RUBY
+
+      expect(run_ruby(code)).to eq("[]")
+    end
+  end
 end

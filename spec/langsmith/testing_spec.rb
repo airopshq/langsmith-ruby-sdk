@@ -70,6 +70,90 @@ RSpec.describe Langsmith::Testing do
       expect(test.instance_variable_get(:@active_during_test)).to be true
       expect(Langsmith::Capture.active?).to be false
     end
+
+    context "with superclass hooks" do
+      let(:base_class) do
+        Class.new(Minitest::Test) do
+          def before_setup
+            super
+            Langsmith.trace("superclass_setup") { 1 }
+          end
+
+          def teardown
+            Langsmith.trace("superclass_teardown") { 1 }
+          end
+
+          def after_teardown
+            @seen_names = Langsmith::Capture.processors.flat_map { |processor| processor.runs.map(&:name) }
+            super
+          end
+        end
+      end
+
+      let(:test_class) do
+        base = base_class
+        Class.new(base) do
+          include Langsmith::Testing::Minitest
+
+          def test_passes
+            Langsmith.trace("test_body") { 1 }
+          end
+        end
+      end
+
+      it "captures superclass setup and teardown traces" do
+        test = test_class.new(:test_passes)
+        result = test.run
+
+        expect(result.passed?).to be true
+        expect(test.instance_variable_get(:@seen_names))
+          .to eq(%w[superclass_setup test_body superclass_teardown])
+        expect(Langsmith::Capture.active?).to be false
+      end
+    end
+
+    context "when superclass setup raises" do
+      let(:base_class) do
+        Class.new(Minitest::Test) do
+          def before_setup
+            Langsmith.trace("setup_attempt") { 1 }
+            raise "setup boom"
+          end
+
+          def teardown
+            @active_in_teardown = Langsmith::Capture.active?
+            Langsmith.trace("teardown_after_failure") { 1 }
+          end
+
+          def after_teardown
+            @seen_names = Langsmith::Capture.processors.flat_map { |processor| processor.runs.map(&:name) }
+            super
+          end
+        end
+      end
+
+      let(:test_class) do
+        base = base_class
+        Class.new(base) do
+          include Langsmith::Testing::Minitest
+
+          def test_never_runs
+            raise "should not run"
+          end
+        end
+      end
+
+      it "keeps the capture active through teardown and then stops it" do
+        test = test_class.new(:test_never_runs)
+        result = test.run
+
+        expect(result.passed?).to be false
+        expect(test.instance_variable_get(:@active_in_teardown)).to be true
+        expect(test.instance_variable_get(:@seen_names))
+          .to eq(%w[setup_attempt teardown_after_failure])
+        expect(Langsmith::Capture.active?).to be false
+      end
+    end
   end
 
   describe "loading" do

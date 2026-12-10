@@ -282,8 +282,9 @@ name does not exist; their `list_*` counterparts return `[]`.
 
 `Langsmith.capture_runs` captures every run traced inside the block in memory and returns them as live
 `Langsmith::Run` objects. It uses the real tracing path (`Langsmith.trace` → `RunTree`), so parenting, `trace_id`,
-`dotted_order`, project and tenant inheritance are exactly what they are in production. Nothing is sent over the
-network, even when real tracing is configured, and no real `BatchProcessor` is created or touched. It works with
+`dotted_order`, project and tenant inheritance are exactly what they are in production. Runs whose start and end both
+happen while the capture is active are only recorded in memory: they are never sent over the network, even when real
+tracing is configured, and the capture itself never creates or touches the real `BatchProcessor`. It works with
 tracing disabled and without an API key.
 
 ```ruby
@@ -311,9 +312,10 @@ every run that finished inside the block.
 
 Captures are process-wide: runs from any thread go to the active capture while the block runs, so join your threads
 inside the block. Two captures running in different threads also see each other's runs; this is a test helper, not
-something to use in production. A run that ends after the block returns is returned unfinished and its end goes to
-whatever processor is active at that point. Captures nest, too: an inner `capture_runs` returns only its own runs,
-while every enclosing capture also receives them.
+something to use in production. A run whose start happens while the capture is active but whose end (or later events)
+happens after the block returns, for example from a thread you did not join, is returned unfinished; those later
+events go to whatever processor is active at that point, possibly the real one, which may then be created. Captures
+nest too: an inner `capture_runs` returns only its own runs, while every enclosing capture also receives them.
 
 Exceptions from the block propagate. To test an error path, rescue the error inside the block so the run is still
 recorded:
@@ -328,8 +330,11 @@ end
 runs.first.error # => "RuntimeError: boom\n..."  (or just match with include("boom"))
 ```
 
-`Langsmith.flush` and `Langsmith.shutdown` are no-ops inside the block and captured runs are kept. After the block,
-`tracing_enabled?`, `batch_processor` and `configuration` are exactly what they were before the capture.
+`Langsmith.flush` and `Langsmith.shutdown` are no-ops inside the block and captured runs are kept. The capture never
+replaces or mutates the configuration or the real batch processor: once the block ends, `tracing_enabled?` and
+`batch_processor` go back to reading the configuration and the real processor, so state is restored. Changes the
+block makes on purpose (for example `Langsmith.configure` or `Langsmith.reset_configuration!`) persist after the
+block.
 
 ### RSpec and Minitest helpers
 

@@ -129,6 +129,18 @@ RSpec.describe Langsmith::Capture do
 
       expect(processor).not_to have_received(:enqueue_create)
     end
+
+    it "keeps configuration changes made inside the block" do
+      runs = Langsmith.capture_runs do
+        Langsmith.reset_configuration!
+        Langsmith.configure { |config| config.project = "changed-project" }
+        Langsmith.trace("after_reset") { 1 }
+      end
+
+      expect(runs.map(&:name)).to eq(["after_reset"])
+      expect(runs.first.session_name).to eq("changed-project")
+      expect(Langsmith.configuration.project).to eq("changed-project")
+    end
   end
 
   describe "when real tracing is configured" do
@@ -218,6 +230,37 @@ RSpec.describe Langsmith::Capture do
   end
 
   describe ".start / .stop" do
+    # Runs capture A and capture B in two threads: A starts first, B starts
+    # while A is active, then A ends before B (out of LIFO order).
+    def overlapping_capture_results
+      b_started = Queue.new
+      both_traced = Queue.new
+      a_stopped = Queue.new
+      results = {}
+
+      threads = [
+        Thread.new do
+          results[:a] = Langsmith.capture_runs do
+            b_started.pop
+            Langsmith.trace("both") { 1 }
+            both_traced << true
+          end
+          a_stopped << true
+        end,
+        Thread.new do
+          results[:b] = Langsmith.capture_runs do
+            b_started << true
+            both_traced.pop
+            a_stopped.pop
+            results[:b_saw_active] = described_class.active?
+            Langsmith.trace("only_b") { 1 }
+          end
+        end
+      ]
+      threads.each(&:join)
+      results
+    end
+
     it "fans out enqueues to every active capture" do
       first = described_class.start
       second = described_class.start
@@ -229,22 +272,12 @@ RSpec.describe Langsmith::Capture do
       expect(second.runs).to eq([run])
     end
 
-    it "removes exactly the stopped processor" do
-      second_ready = Queue.new
-      release = Queue.new
-      thread = Thread.new do
-        processor = described_class.start
-        second_ready << true
-        release.pop
-        described_class.stop(processor)
-      end
+    it "keeps overlapping captures independent when they finish out of order" do
+      results = overlapping_capture_results
 
-      first = described_class.start
-      second_ready.pop
-      described_class.stop(first)
-      release << true
-      thread.join
-
+      expect(results[:a].map(&:name)).to eq(["both"])
+      expect(results[:b].map(&:name)).to eq(%w[both only_b])
+      expect(results[:b_saw_active]).to be true
       expect(described_class.active?).to be false
       expect(Langsmith.tracing_enabled?).to be false
     end

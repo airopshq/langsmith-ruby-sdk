@@ -102,9 +102,11 @@ module Langsmith
     #
     # The block runs through the real tracing path ({Langsmith.trace} →
     # {RunTree}), so parenting, `trace_id`, `dotted_order`, project and tenant
-    # inheritance are exactly what they are in production. Nothing is sent over
-    # the network, even when real tracing is configured, and a real
-    # {BatchProcessor} is never created or touched.
+    # inheritance are exactly what they are in production. Runs whose start and
+    # end both happen while the capture is active are only recorded in memory:
+    # they are never sent over the network, even when real tracing is
+    # configured, and the capture itself never creates or touches the real
+    # {BatchProcessor}.
     #
     # The returned runs are the live {Run} objects, ordered by start time
     # (parents before children, siblings in start order), so they show their
@@ -113,11 +115,20 @@ module Langsmith
     #
     # Captures are process-wide: runs from any thread go to the active
     # capture(s) while the block runs, so join your threads inside the block.
-    # A run that ends after the block returns is returned unfinished and its
-    # end is sent to whatever processor is active at that point.
+    # A run whose start happens while the capture is active but whose end (or
+    # later events) happens after the block returns is returned unfinished;
+    # those later events go to whatever processor is active at that point,
+    # possibly the real one, which may then be created.
     #
     # Nested captures work as expected: an inner {capture_runs} returns only
     # its own runs, while every enclosing capture also receives them.
+    #
+    # The capture never replaces or mutates the configuration or the real batch
+    # processor. Once the block ends, {Langsmith.tracing_enabled?} and
+    # {Langsmith.batch_processor} go back to reading the configuration and the
+    # real processor, so state is restored. Changes the block makes on purpose
+    # (for example {Langsmith.configure} or {Langsmith.reset_configuration!})
+    # persist after the block.
     #
     # Exceptions raised by the block propagate. To test error paths, rescue the
     # error inside the block so the run is still recorded:

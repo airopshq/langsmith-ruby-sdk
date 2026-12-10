@@ -23,10 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `limit: 0` does the same; a negative `limit:` raises `ArgumentError`.
 - Array query parameters are sent as repeated parameters (`id=a&id=b`), which is what the LangSmith API expects.
 - `Langsmith.capture_runs`, which traces through the real `RunTree` path into an in-memory batch processor
-  (`Langsmith::InMemoryBatchProcessor`) and returns the live runs in start order. It works without an API key, never
-  touches the network or the real processor, supports nesting and threads, and needs no stubbing of `Langsmith.trace`.
+  (`Langsmith::InMemoryBatchProcessor`) and returns the live runs in start order. Runs that start and finish while the
+  capture is active are recorded in memory only: they are never sent over the network, and the capture never creates
+  or touches the real processor. It works without an API key, supports nesting and threads, persists configuration
+  changes made by the block, and needs no stubbing of `Langsmith.trace`.
 - `require "langsmith/testing"` with `Langsmith::Testing::RSpec` (`langsmith_runs`, around every example) and
-  `Langsmith::Testing::Minitest` (`langsmith_runs`, captured from `before_setup` to `after_teardown`).
+  `Langsmith::Testing::Minitest` (`langsmith_runs`, captured from `before_setup` before superclass setup through
+  `after_teardown`).
 
 ### Fixed
 

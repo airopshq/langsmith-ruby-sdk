@@ -7,6 +7,8 @@ require_relative "langsmith/run"
 require_relative "langsmith/context"
 require_relative "langsmith/client"
 require_relative "langsmith/batch_processor"
+require_relative "langsmith/in_memory_batch_processor"
+require_relative "langsmith/capture"
 require_relative "langsmith/run_tree"
 require_relative "langsmith/evaluation"
 
@@ -42,15 +44,20 @@ module Langsmith
       @client = nil
     end
 
-    # Check if tracing is enabled and possible (has API key).
+    # Check if tracing is enabled and possible (has API key), or if an
+    # in-memory capture is active.
     # @return [Boolean]
     def tracing_enabled?
-      configuration.tracing_possible?
+      Capture.active? || configuration.tracing_possible?
     end
 
-    # Returns the batch processor (lazily initialized).
-    # @return [BatchProcessor]
+    # Returns the active capture router while a capture is running, otherwise
+    # the batch processor (lazily initialized). A capture never creates or
+    # mutates the real processor.
+    # @return [BatchProcessor, Capture::Router]
     def batch_processor
+      return Capture.router if Capture.active?
+
       @batch_processor ||= BatchProcessor.new
     end
 

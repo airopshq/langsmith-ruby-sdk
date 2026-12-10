@@ -136,14 +136,22 @@ module Langsmith
       # @param source [#id, #trace_id, #dotted_order, #session_name, #tenant_id, #session_id]
       # @return [Hash{String => String}]
       def context_for(source)
-        {
-          "id" => source.id,
-          "trace_id" => source.trace_id,
-          "dotted_order" => source.dotted_order,
-          "session_name" => source.session_name,
-          "tenant_id" => source.tenant_id,
-          "session_id" => source.session_id
-        }.compact
+        CONTEXT_ATTRIBUTES.each_with_object({}) do |name, context|
+          value = source.public_send(name)
+          next if value.nil?
+
+          context[name] = context_string(value, name, source)
+        end
+      end
+
+      # Strictly normalizes a context value to UTF-8. The context hash must
+      # survive JSON serialization, so a field that cannot be represented as
+      # UTF-8 raises instead of producing a hash that breaks later.
+      def context_string(value, name, source)
+        normalized = transcode_utf8(value.to_s)
+        return normalized unless normalized.nil?
+
+        raise ArgumentError, "#{source.class}#to_context: #{name} is not valid UTF-8"
       end
 
       # Builds distributed-tracing headers (Python SDK format).
@@ -174,10 +182,28 @@ module Langsmith
       # @return [String]
       def baggage_for(project:, metadata: nil, tags: nil)
         items = []
-        items << "#{METADATA_BAGGAGE_KEY}=#{percent_encode(JSON.generate(metadata))}" if metadata && !metadata.empty?
-        items << "#{TAGS_BAGGAGE_KEY}=#{percent_encode(tags.join(","))}" if tags && !tags.empty?
+        metadata_item = serialize_metadata(metadata)
+        items << "#{METADATA_BAGGAGE_KEY}=#{metadata_item}" if metadata_item
+        items << "#{TAGS_BAGGAGE_KEY}=#{percent_encode(encode_tags(tags))}" if tags && !tags.empty?
         items << "#{PROJECT_BAGGAGE_KEY}=#{percent_encode(project)}" unless project.nil?
         items.join(",")
+      end
+
+      # Serializes metadata for the baggage, or nil when it cannot be serialized
+      # (invalid bytes, unsupported values). Best effort: header export must
+      # never raise.
+      def serialize_metadata(metadata)
+        return nil if metadata.nil? || metadata.empty?
+
+        percent_encode(JSON.generate(metadata))
+      rescue JSON::GeneratorError, JSON::NestingError, EncodingError
+        nil
+      end
+
+      # Normalizes every tag to UTF-8 before joining, so tags in incompatible
+      # encodings or with invalid bytes cannot raise.
+      def encode_tags(tags)
+        tags.map { |tag| utf8_string(tag) }.join(",")
       end
 
       # Percent-encodes a UTF-8 string like Python `urllib.parse.quote` with `safe="/"`.
@@ -307,7 +333,7 @@ module Langsmith
           value.encode(Encoding::UTF_8)
         end
       rescue Encoding::UndefinedConversionError, Encoding::InvalidByteSequenceError, Encoding::ConverterNotFoundError
-        relabel_utf8(value)
+        nil
       end
 
       def relabel_utf8(value)

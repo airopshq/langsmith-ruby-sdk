@@ -137,8 +137,9 @@ end
 `with_parent` yields the parsed `Langsmith::RemoteParent` (or `nil` when there is no parent), returns the block's
 value, and restores the previous context stack when the block returns or raises. When there is nothing to continue,
 the block runs with the current context unchanged and receives `nil`: outside any trace, traces started inside it
-are root traces; inside an existing trace they stay children of the current run. Inside the block,
-`Langsmith.current_run` returns the `RemoteParent` and `Langsmith.tracing?` is `true`, even before a trace starts.
+are root traces; inside an existing trace they stay children of the current run. When a parent was parsed,
+`Langsmith.current_run` returns the `RemoteParent` inside the block and `Langsmith.tracing?` is `true`, even before
+a trace starts.
 
 ### Over HTTP
 

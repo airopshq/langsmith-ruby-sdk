@@ -144,8 +144,9 @@ module Langsmith
     #   trace they stay children of the current run.
     #
     # Parsing always happens before the block runs, whether or not tracing is
-    # enabled. Inside the block, {current_run} returns the {RemoteParent} and
-    # {tracing?} is true, even before a trace starts.
+    # enabled. When a parent was parsed, {current_run} returns the
+    # {RemoteParent} inside the block and {tracing?} is true, even before a
+    # trace starts.
     #
     # @param context [Hash, nil] context hash or HTTP headers
     #

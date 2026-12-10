@@ -133,6 +133,59 @@ Langsmith.trace("parent_chain", run_type: "chain") do
 end
 ```
 
+## Concurrency (threads, fibers, thread pools)
+
+On Ruby 3.2+ trace context lives in fiber storage, so work started in a new
+`Thread` or `Fiber` sees the current trace automatically. The same applies to
+fibers created lazily by a library, such as an external `Enumerator` (which
+inherits the context at its first `next`, not when it is constructed). Children
+link to the right parent run, trace, project and tenant:
+
+```ruby
+Langsmith.trace("request", project: "my-project") do
+  Thread.new { Langsmith.trace("background_job") { do_work } }.join
+  Fiber.new { Langsmith.trace("worker_fiber") { do_work } }.resume
+end
+```
+
+On Ruby 3.1 there is no fiber storage and threads/fibers never inherit context.
+Carry it explicitly with `Langsmith::Context.capture` and
+`Langsmith::Context.with`, which work on every supported Ruby version:
+
+```ruby
+snapshot = Langsmith::Context.capture # inside a trace
+
+Thread.new do
+  Langsmith::Context.with(snapshot) do
+    Langsmith.trace("background_job") { do_work } # child of the captured trace
+  end
+end.join
+```
+
+Thread pools (concurrent-ruby, the ActiveJob async adapter, and similar) reuse
+their worker threads, so a worker can retain the context of whatever trace
+created it. Capture per task and install it inside the worker:
+
+```ruby
+pool = Concurrent::FixedThreadPool.new(4)
+
+snapshot = Langsmith::Context.capture
+pool.post do
+  Langsmith::Context.with(snapshot) do
+    Langsmith.trace("pooled_job") { do_work }
+  end
+end
+```
+
+An inherited context is ignored once it goes stale: when the trace's current
+run has finished or its evaluation has ended, the worker sees an empty context
+and starts a new root trace instead of attaching to a long-finished one. A
+snapshot installed with `Context.with` is never treated as stale, so work that
+continues after its parent finished still links correctly. A child cannot
+change its parent's run stack or evaluation ids. Evaluation root-run
+registration is shared on purpose, so the runner still sees a root run started
+in a child thread.
+
 ## Run Types
 
 Supported run types:

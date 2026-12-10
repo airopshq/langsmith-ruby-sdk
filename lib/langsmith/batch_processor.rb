@@ -46,7 +46,9 @@ module Langsmith
 
       @worker_thread.set(create_worker_thread)
       @flush_task = create_flush_task
-      @flush_task.execute
+      # Start the timer outside the caller's trace so its scheduler thread
+      # does not inherit a trace either.
+      Context.with_empty_context { @flush_task.execute }
 
       register_shutdown_hook
     end
@@ -108,18 +110,28 @@ module Langsmith
     end
 
     def create_worker_thread
-      Thread.new { worker_loop }.tap do |t|
-        t.abort_on_exception = false
-        # Enable reporting so we at least see errors in logs
-        t.report_on_exception = true
+      # Create the worker outside the caller's trace so it does not inherit it.
+      Context.with_empty_context do
+        Thread.new { worker_loop }.tap do |t|
+          t.abort_on_exception = false
+          # Enable reporting so we at least see errors in logs
+          t.report_on_exception = true
+        end
       end
     end
 
     def create_flush_task
-      Concurrent::TimerTask.new(
-        execution_interval: @flush_interval,
-        run_now: false
-      ) { safe_flush }
+      Context.with_empty_context do
+        Concurrent::TimerTask.new(
+          execution_interval: @flush_interval,
+          run_now: false
+        ) do
+          # The timer runs on a shared executor thread. Isolate the flush from
+          # any context that thread inherited, then restore it so unrelated
+          # application work on the same executor keeps its context.
+          Context.with_empty_context { safe_flush }
+        end
+      end
     end
 
     def register_shutdown_hook
@@ -139,6 +151,7 @@ module Langsmith
     end
 
     def worker_loop
+      Context.clear_inherited_context!
       loop do
         entry = @queue.pop
         break if process_entry(entry) == :shutdown

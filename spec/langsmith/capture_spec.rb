@@ -217,6 +217,22 @@ RSpec.describe Langsmith::Capture do
       expect(runs.map(&:name)).to eq(["threaded"])
     end
 
+    it "captures a threaded child linked through Context.with" do
+      runs = Langsmith.capture_runs do
+        Langsmith.trace("parent") do
+          snapshot = Langsmith::Context.capture
+          Thread.new do
+            Langsmith::Context.with(snapshot) { Langsmith.trace("child") { 1 } }
+          end.join
+        end
+      end
+
+      parent = runs.find { |run| run.name == "parent" }
+      child = runs.find { |run| run.name == "child" }
+      expect(child.parent_run_id).to eq(parent.id)
+      expect(child.trace_id).to eq(parent.trace_id)
+    end
+
     it "captures every run exactly once under concurrency" do
       runs = Langsmith.capture_runs do
         10.times.map do |i|

@@ -348,6 +348,25 @@ RSpec.describe Langsmith::Run do
       expect(stored[:x][:a]).to eq(1)
     end
 
+    it "deep copies mutable string leaves from caller-supplied details" do
+      name = +"cache_read"
+      run.set_token_usage(input_token_details: { x: [name] })
+      name.replace("after")
+
+      stored = run.extra.dig(:metadata, :usage_metadata, :input_token_details)
+      expect(stored[:x].first).to eq("cache_read")
+    end
+
+    it "deep copies a retained non-Hash detail value" do
+      original = [{ audio: 1 }]
+      run.extra[:metadata] = { usage_metadata: { input_token_details: original } }
+      run.set_token_usage(total_cost: 0.2)
+
+      original.first[:audio] = 99
+      stored = run.extra.dig(:metadata, :usage_metadata, :input_token_details)
+      expect(stored.first[:audio]).to eq(1)
+    end
+
     it "does not share nested values with a previously stored hash" do
       run.set_token_usage(input_cost_details: { x: { a: 1 } })
       previous = run.extra.dig(:metadata, :usage_metadata, :input_cost_details)

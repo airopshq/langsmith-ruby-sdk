@@ -73,7 +73,7 @@ module Langsmith
 
         sym = to_symbol(key)
         if DETAIL_KEYS.include?(sym)
-          detail = symbolize_hash(value)
+          detail = value.is_a?(Hash) ? symbolize_hash(value) : deep_dup(value)
           result[sym] = detail unless detail.is_a?(Hash) && detail.empty?
         else
           result[sym] = deep_dup(value)
@@ -92,8 +92,9 @@ module Langsmith
       end
     end
 
-    # Recursively copies Hash/Array values so later mutation by the caller or of a
-    # previously stored hash cannot change the stored usage metadata.
+    # Recursively copies Hash/Array values and mutable Strings so later mutation by
+    # the caller or of a previously stored hash cannot change the stored usage
+    # metadata. Frozen values, numbers, booleans and nil are returned as-is.
     #
     # @api private
     def deep_dup(value)
@@ -102,6 +103,8 @@ module Langsmith
         value.transform_values { |entry| deep_dup(entry) }
       when Array
         value.map { |entry| deep_dup(entry) }
+      when String
+        value.frozen? ? value : value.dup
       else
         value
       end

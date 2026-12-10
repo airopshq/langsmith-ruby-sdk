@@ -193,7 +193,7 @@ module Langsmith
     #
     # @param input_tokens [Integer, nil] number of input/prompt tokens
     # @param output_tokens [Integer, nil] number of output/completion tokens
-    # @param total_tokens [Integer, nil] total tokens (computed from input + output if not given)
+    # @param total_tokens [Integer, nil] explicit total tokens; see the merge rules above
     # @param input_token_details [Hash, nil] input token breakdown (cache_read, cache_creation, ...)
     # @param output_token_details [Hash, nil] output token breakdown (reasoning, audio, ...)
     # @param input_cost [Float, nil] cost of input tokens

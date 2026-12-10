@@ -14,8 +14,8 @@ module Langsmith
   #   run.add_metadata(user_id: "123")
   #   run.finish(outputs: { result: "success" })
   class Run
-    # Valid run types supported by LangSmith
-    VALID_RUN_TYPES = %w[chain llm tool retriever prompt parser].freeze
+    # Valid run types supported by LangSmith (mirrors the API's RunTypeEnum)
+    VALID_RUN_TYPES = %w[chain llm tool retriever embedding prompt parser].freeze
 
     # @return [String] unique identifier for this run
     attr_reader :id

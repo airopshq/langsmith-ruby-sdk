@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Langsmith.trace(process_outputs:)` and `RunTree#execute(process_outputs:)` accept a callable that formats the
   block's return value into the outputs Hash (for example, an LLM run returning a domain object). It runs only when
   the block did not set outputs explicitly.
+- `Langsmith::Context.capture` and `Langsmith::Context.with(snapshot)` to carry the run stack and evaluation context
+  into another thread, fiber or thread-pool task on every supported Ruby version.
+- Automatic trace and evaluation context inheritance for new threads, fibers and fiber-based libraries on Ruby 3.2+
+  (fiber storage). Inherited contexts are ignored once stale, so a reused thread-pool worker does not attach later
+  work to a long-finished trace.
 
 ### Changed
 
@@ -52,12 +57,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   environment variable cannot express `nil`). This is a behavior change: when the cap is reached the SDK drops
   buffered entries to stay under it (entries still in the queue go first), which is not necessarily the oldest run. A
   traced run normally adds two entries (a create and an update).
+- `Langsmith::Context.run_stack` now returns a frozen array.
+- `Langsmith::Context.set_evaluation_root_run_id` and `set_evaluation_root_run_tenant_id` are now no-ops outside
+  `Langsmith::Context.with_evaluation` (previously they wrote thread-local values). Use them inside `with_evaluation`
+  or read the run tree instead.
+- On Ruby 3.2+ the context is stored in fiber storage instead of `Thread.current[]`, so new threads and fibers inherit
+  it automatically. Ruby 3.1 keeps the `Thread.current[]` fallback and needs `capture`/`with` to share context.
 
 ### Fixed
 
 - `BatchProcessor` no longer retries a batch forever when LangSmith rejects it with a non-retryable status (`400`,
   `401`, `403`, `404`, `409`, `413`, `422`, ...) or an unexpected serialization error. Those batches are attempted
   once, dropped, and logged once, while network errors, timeouts, `408`, `429` and `5xx` responses are still retried.
+- Trace context is no longer lost in new threads and fibers (#21): children started with `Thread.new`, `Fiber.new` or
+  a fiber-based library now keep the parent run, trace, project and tenant on Ruby 3.2+, and `capture`/`with` does
+  the same on Ruby 3.1. The batch processor's worker and flush threads no longer inherit the caller's trace.
 - `Client#list_examples` now pages through the dataset instead of returning only the API's first page: with
   `limit: nil` it returns every example (previously the first 100), `limit: n` returns at most n examples in total
   (`limit > 100` no longer fails with 422), and `offset:` is the starting offset. `Langsmith::Evaluation.run` stops

@@ -157,6 +157,62 @@ RSpec.describe Langsmith::BatchProcessor do
     end
   end
 
+  describe "trace context isolation" do
+    def worker_observations
+      observed = []
+      event = Concurrent::Event.new
+      allow(client).to receive(:batch_ingest) do
+        observed << Langsmith::Context.active?
+        event.set
+      end
+      isolated = described_class.new(client: client, batch_size: 1, flush_interval: 60)
+
+      Langsmith::Context.with_run(Langsmith::Run.new(name: "root")) do
+        isolated.enqueue_create(Langsmith::Run.new(name: "run"))
+      end
+      expect(event.wait(5)).to be true
+      [observed, isolated]
+    ensure
+      isolated&.shutdown
+    end
+
+    def flush_task_observation
+      observed = nil
+      event = Concurrent::Event.new
+      allow(processor).to receive(:safe_flush) do
+        observed = Langsmith::Context.active?
+        event.set
+      end
+      executor = nil
+
+      Langsmith::Context.with_run(Langsmith::Run.new(name: "root")) do
+        executor = Concurrent::SingleThreadExecutor.new
+        allow(Concurrent).to receive(:global_io_executor).and_return(executor)
+        task = processor.send(:create_flush_task)
+        task.execute
+        expect(event.wait(5)).to be true
+        task.shutdown
+      end
+      [observed, executor]
+    ensure
+      executor&.shutdown
+      executor&.wait_for_termination(5)
+    end
+
+    it "does not run the worker inside the caller's trace" do
+      observed, = worker_observations
+
+      expect(observed).not_to be_empty
+      expect(observed).to all(be(false))
+    end
+
+    it "does not run the flush task inside the caller's trace" do
+      observed, = flush_task_observation
+
+      expect(observed).to be false
+    end
+  end
+
   describe "buffer cap" do
     it "drops oldest entries when exceeding max_pending_entries" do # rubocop:disable RSpec/ExampleLength
       capped_processor = described_class.new(client: client, batch_size: 5, flush_interval: 0.05,

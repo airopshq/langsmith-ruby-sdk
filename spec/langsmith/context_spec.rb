@@ -169,11 +169,10 @@ RSpec.describe Langsmith::Context do
   end
 
   describe "evaluation thread isolation" do
-    it "maintains separate evaluation contexts per thread" do
+    it "does not let a child thread change the parent evaluation context" do
       described_class.with_evaluation(experiment_id: "main-exp", example_id: "main-ex") do
         thread_ctx = nil
         thread = Thread.new do
-          expect(described_class.evaluating?).to be false
           described_class.with_evaluation(experiment_id: "t-exp", example_id: "t-ex") do
             thread_ctx = described_class.evaluation_context
           end
@@ -187,13 +186,21 @@ RSpec.describe Langsmith::Context do
   end
 
   describe ".set_evaluation_root_run_id / .evaluation_root_run_id" do
-    it "stores and retrieves the root run ID" do
-      described_class.set_evaluation_root_run_id("run-123")
+    it "stores and retrieves the root run ID inside an evaluation" do
+      described_class.with_evaluation(experiment_id: "exp-1", example_id: "ex-1") do
+        described_class.set_evaluation_root_run_id("run-123")
 
-      expect(described_class.evaluation_root_run_id).to eq("run-123")
+        expect(described_class.evaluation_root_run_id).to eq("run-123")
+      end
     end
 
     it "returns nil when not in evaluation" do
+      expect(described_class.evaluation_root_run_id).to be_nil
+    end
+
+    it "is a no-op outside an evaluation" do
+      described_class.set_evaluation_root_run_id("run-ignored")
+
       expect(described_class.evaluation_root_run_id).to be_nil
     end
 
@@ -208,13 +215,21 @@ RSpec.describe Langsmith::Context do
   end
 
   describe ".set_evaluation_root_run_tenant_id / .evaluation_root_run_tenant_id" do
-    it "stores and retrieves the root run tenant ID" do
-      described_class.set_evaluation_root_run_tenant_id("tenant-123")
+    it "stores and retrieves the root run tenant ID inside an evaluation" do
+      described_class.with_evaluation(experiment_id: "exp-1", example_id: "ex-1") do
+        described_class.set_evaluation_root_run_tenant_id("tenant-123")
 
-      expect(described_class.evaluation_root_run_tenant_id).to eq("tenant-123")
+        expect(described_class.evaluation_root_run_tenant_id).to eq("tenant-123")
+      end
     end
 
     it "returns nil when not in evaluation" do
+      expect(described_class.evaluation_root_run_tenant_id).to be_nil
+    end
+
+    it "is a no-op outside an evaluation" do
+      described_class.set_evaluation_root_run_tenant_id("tenant-ignored")
+
       expect(described_class.evaluation_root_run_tenant_id).to be_nil
     end
 
@@ -239,17 +254,437 @@ RSpec.describe Langsmith::Context do
     end
 
     it "also clears evaluation root run ID" do
-      described_class.set_evaluation_root_run_id("run-789")
-      described_class.clear!
+      described_class.with_evaluation(experiment_id: "exp-1", example_id: "ex-1") do
+        described_class.set_evaluation_root_run_id("run-789")
+        described_class.clear!
 
-      expect(described_class.evaluation_root_run_id).to be_nil
+        expect(described_class.evaluation_root_run_id).to be_nil
+      end
     end
 
     it "also clears evaluation root run tenant ID" do
-      described_class.set_evaluation_root_run_tenant_id("tenant-789")
-      described_class.clear!
+      described_class.with_evaluation(experiment_id: "exp-1", example_id: "ex-1") do
+        described_class.set_evaluation_root_run_tenant_id("tenant-789")
+        described_class.clear!
 
-      expect(described_class.evaluation_root_run_tenant_id).to be_nil
+        expect(described_class.evaluation_root_run_tenant_id).to be_nil
+      end
+    end
+  end
+
+  describe "concurrency" do
+    def tracing_enabled!
+      allow(Langsmith).to receive(:tracing_enabled?).and_return(true)
+      processor = instance_double(Langsmith::BatchProcessor)
+      allow(Langsmith).to receive(:batch_processor).and_return(processor)
+      allow(processor).to receive(:enqueue_create)
+      allow(processor).to receive(:enqueue_update)
+    end
+
+    def native_fiber_storage?
+      Fiber.respond_to?(:[])
+    end
+
+    def fiber_storage_available?
+      Langsmith::Context::Storage.fiber_backend?
+    end
+
+    def with_pool(size = 1)
+      pool = Concurrent::FixedThreadPool.new(size)
+      yield pool
+    ensure
+      pool&.shutdown
+      pool&.wait_for_termination(5)
+    end
+
+    def with_warm_pool(&block)
+      with_pool do |pool|
+        Concurrent::Future.execute(executor: pool) { :warm }.wait
+        block.call(pool)
+      end
+    end
+
+    def future_value(pool)
+      value = nil
+      future = Concurrent::Future.execute(executor: pool) { value = yield }
+      future.wait
+      raise future.reason if future.reason
+
+      value
+    end
+
+    def run_with_snapshot_in_pool(pool, snapshot, &block)
+      future_value(pool) { described_class.with(snapshot, &block) }
+    end
+
+    describe "automatic inheritance through Langsmith.trace" do
+      before { tracing_enabled! }
+
+      shared_examples "automatic inheritance" do
+        it "links a child run in a new thread to the current trace" do
+          root = nil
+          child = nil
+
+          Langsmith.trace("root", project: "proj", tenant_id: "tenant-x") do |parent|
+            root = parent
+            Thread.new { Langsmith.trace("child_thread") { |c| child = c } }.join
+          end
+
+          expect(child.parent_run_id).to eq(root.id)
+          expect(child.trace_id).to eq(root.trace_id)
+          expect(child.session_name).to eq("proj")
+          expect(child.tenant_id).to eq("tenant-x")
+        end
+
+        it "links a child run in a new fiber to the current trace" do
+          root = nil
+          child = nil
+
+          Langsmith.trace("root", project: "proj", tenant_id: "tenant-x") do |parent|
+            root = parent
+            Fiber.new { Langsmith.trace("child_fiber") { |c| child = c } }.resume
+          end
+
+          expect(child.parent_run_id).to eq(root.id)
+          expect(child.trace_id).to eq(root.trace_id)
+          expect(child.session_name).to eq("proj")
+          expect(child.tenant_id).to eq("tenant-x")
+        end
+      end
+
+      shared_examples "no automatic inheritance" do
+        it "starts a new thread without the parent trace" do
+          root = nil
+          child = nil
+
+          Langsmith.trace("root", project: "proj", tenant_id: "tenant-x") do |parent|
+            root = parent
+            Thread.new { Langsmith.trace("child_thread") { |c| child = c } }.join
+          end
+
+          expect(child.parent_run_id).to be_nil
+          expect(child.trace_id).not_to eq(root.trace_id)
+          expect(child.session_name).to eq(Langsmith.configuration.project)
+          expect(child.tenant_id).to eq(Langsmith.configuration.tenant_id)
+        end
+
+        it "starts a new fiber without the parent trace" do
+          root = nil
+          child = nil
+
+          Langsmith.trace("root", project: "proj", tenant_id: "tenant-x") do |parent|
+            root = parent
+            Fiber.new { Langsmith.trace("child_fiber") { |c| child = c } }.resume
+          end
+
+          expect(child.parent_run_id).to be_nil
+          expect(child.trace_id).not_to eq(root.trace_id)
+          expect(child.session_name).to eq(Langsmith.configuration.project)
+        end
+      end
+
+      context "with native fiber storage (Ruby 3.2+)" do
+        before { skip "requires Fiber[] storage" unless native_fiber_storage? }
+
+        it_behaves_like "automatic inheritance"
+      end
+
+      context "with the thread-local fallback (Ruby 3.1)" do
+        around do |example|
+          Langsmith::Context::Storage.backend_override = :thread
+          example.run
+        ensure
+          Langsmith::Context::Storage.backend_override = nil
+        end
+
+        it_behaves_like "no automatic inheritance"
+      end
+    end
+
+    shared_examples "capture and with" do
+      it "carries the trace into a new thread" do
+        root = nil
+        child = nil
+
+        Langsmith.trace("root", project: "proj", tenant_id: "tenant-x") do |parent|
+          root = parent
+          snapshot = described_class.capture
+          Thread.new do
+            described_class.with(snapshot) { Langsmith.trace("child") { |c| child = c } }
+          end.join
+        end
+
+        expect(child.parent_run_id).to eq(root.id)
+        expect(child.trace_id).to eq(root.trace_id)
+        expect(child.session_name).to eq("proj")
+        expect(child.tenant_id).to eq("tenant-x")
+      end
+
+      it "carries the trace into a new fiber" do
+        root = nil
+        child = nil
+
+        Langsmith.trace("root") do |parent|
+          root = parent
+          snapshot = described_class.capture
+          Fiber.new do
+            described_class.with(snapshot) { Langsmith.trace("child") { |c| child = c } }
+          end.resume
+        end
+
+        expect(child.parent_run_id).to eq(root.id)
+        expect(child.trace_id).to eq(root.trace_id)
+      end
+
+      it "carries the trace onto a pre-existing pool worker" do
+        root = nil
+        child = nil
+
+        with_warm_pool do |pool|
+          Langsmith.trace("root") do |parent|
+            root = parent
+            snapshot = described_class.capture
+            child = run_with_snapshot_in_pool(pool, snapshot) { Langsmith.trace("child") { |c| c } }
+          end
+        end
+
+        expect(child.parent_run_id).to eq(root.id)
+        expect(child.trace_id).to eq(root.trace_id)
+      end
+
+      it "restores the previous context after the block returns" do
+        outer = Langsmith::Run.new(name: "outer")
+        described_class.push(outer)
+        snapshot = described_class.capture
+        inner = Langsmith::Run.new(name: "inner")
+
+        described_class.with(snapshot) { described_class.push(inner) }
+
+        expect(described_class.current_run).to eq(outer)
+      end
+
+      it "restores the previous context after the block raises" do
+        outer = Langsmith::Run.new(name: "outer")
+        described_class.push(outer)
+        snapshot = described_class.capture
+
+        expect { described_class.with(snapshot) { raise "boom" } }.to raise_error("boom")
+        expect(described_class.current_run).to eq(outer)
+      end
+
+      it "restores the previous context after an unbalanced push" do
+        outer = Langsmith::Run.new(name: "outer")
+        described_class.push(outer)
+        snapshot = described_class.capture
+
+        described_class.with(snapshot) { described_class.push(Langsmith::Run.new(name: "leaked")) }
+
+        expect(described_class.run_stack).to eq([outer])
+      end
+
+      it "supports nested with blocks" do
+        outer = Langsmith::Run.new(name: "outer")
+        middle = Langsmith::Run.new(name: "middle")
+        described_class.push(outer)
+        snapshot = described_class.capture
+
+        described_class.with(snapshot) do
+          described_class.push(middle)
+          described_class.with(described_class.capture) do
+            described_class.push(Langsmith::Run.new(name: "inner"))
+          end
+          expect(described_class.current_run).to eq(middle)
+        end
+
+        expect(described_class.current_run).to eq(outer)
+      end
+
+      it "rejects arguments that are not snapshots" do
+        [nil, "snapshot", { stack: [] }].each do |bad|
+          expect { described_class.with(bad) { nil } }.to raise_error(ArgumentError)
+        end
+      end
+
+      it "rejects a missing block" do
+        expect { described_class.with(described_class.capture) }.to raise_error(ArgumentError)
+      end
+
+      it "installs an empty snapshot even in a thread that inherited a trace" do
+        empty = described_class.capture
+        active = nil
+
+        Langsmith.trace("root") do
+          Thread.new { described_class.with(empty) { active = described_class.active? } }.join
+        end
+
+        expect(active).to be false
+      end
+    end
+
+    context "with native fiber storage" do
+      before { tracing_enabled! }
+
+      it_behaves_like "capture and with"
+    end
+
+    context "with the thread-local fallback" do
+      before { tracing_enabled! }
+
+      around do |example|
+        Langsmith::Context::Storage.backend_override = :thread
+        example.run
+      ensure
+        Langsmith::Context::Storage.backend_override = nil
+      end
+
+      it_behaves_like "capture and with"
+    end
+
+    describe "copy-on-write isolation" do
+      it "does not let a child copy mutate the parent stack" do
+        root = Langsmith::Run.new(name: "root")
+        described_class.push(root)
+        snapshot = described_class.capture
+
+        Thread.new do
+          described_class.with(snapshot) { described_class.push(Langsmith::Run.new(name: "child")) }
+        end.join
+
+        expect(described_class.run_stack).to eq([root])
+      end
+
+      it "does not let parent changes after capture affect the snapshot" do
+        root = Langsmith::Run.new(name: "root")
+        described_class.push(root)
+        snapshot = described_class.capture
+        described_class.push(Langsmith::Run.new(name: "later"))
+        depth = nil
+
+        Thread.new { described_class.with(snapshot) { depth = described_class.depth } }.join
+
+        expect(depth).to eq(1)
+        expect(snapshot.stack.size).to eq(1)
+      end
+    end
+
+    describe "stale inherited context guard" do
+      before { tracing_enabled! }
+
+      def other_fiber
+        Fiber.new { :done }.tap(&:resume)
+      end
+
+      it "ignores an inherited run that has finished" do
+        run = Langsmith::Run.new(name: "finished").finish
+        stale = Langsmith::Context::State.new(stack: [run], owner: other_fiber, evaluation: nil)
+        Langsmith::Context::Storage.write(stale)
+
+        expect(described_class.current_run).to be_nil
+        expect(Langsmith::Context::Storage.read).not_to eq(stale)
+      end
+
+      it "keeps an inherited run that is still active" do
+        run = Langsmith::Run.new(name: "running")
+        state = Langsmith::Context::State.new(stack: [run], owner: other_fiber, evaluation: nil)
+        Langsmith::Context::Storage.write(state)
+
+        expect(described_class.current_run).to eq(run)
+        expect(Langsmith::Context::Storage.read).to eq(state)
+      end
+
+      it "ignores an inherited evaluation scope after it closes" do
+        scope = Langsmith::Context::EvaluationScope.new(experiment_id: "exp", example_id: "ex")
+        scope.close!
+        state = Langsmith::Context::State.new(stack: [], owner: other_fiber, evaluation: scope)
+        Langsmith::Context::Storage.write(state)
+
+        expect(described_class.evaluating?).to be false
+      end
+
+      it "does not attach unrelated work to a lazily created pool worker's finished trace" do
+        skip "requires Fiber[] storage" unless native_fiber_storage?
+
+        with_pool do |pool|
+          Langsmith.trace("trace-a") { future_value(pool) { :warm } }
+
+          Langsmith.trace("trace-b") do |trace_b|
+            child_parent = future_value(pool) { Langsmith.trace("unrelated", &:parent_run_id) }
+            snapshot = described_class.capture
+            attached = run_with_snapshot_in_pool(pool, snapshot) { Langsmith.trace("attached") { |c| c } }
+
+            expect(child_parent).to be_nil
+            expect(attached.parent_run_id).to eq(trace_b.id)
+          end
+        end
+      end
+
+      it "still links explicitly installed work after its parent finished" do
+        root = nil
+        snapshot = nil
+        Langsmith.trace("root") do |parent|
+          root = parent
+          snapshot = described_class.capture
+        end
+        child = nil
+
+        Thread.new do
+          described_class.with(snapshot) { Langsmith.trace("follow-up") { |c| child = c } }
+        end.join
+
+        expect(child.parent_run_id).to eq(root.id)
+        expect(child.trace_id).to eq(root.trace_id)
+      end
+    end
+
+    describe "evaluation context" do
+      it "inherits the evaluation context in a new thread with fiber storage" do
+        skip "requires Fiber[] storage" unless native_fiber_storage?
+
+        seen = nil
+        described_class.with_evaluation(experiment_id: "exp", example_id: "ex") do
+          Thread.new { seen = described_class.evaluation_context }.join
+        end
+
+        expect(seen).to eq({ experiment_id: "exp", example_id: "ex" })
+      end
+
+      it "carries the evaluation context via capture and with" do
+        seen = nil
+        described_class.with_evaluation(experiment_id: "exp", example_id: "ex") do
+          snapshot = described_class.capture
+          Thread.new { described_class.with(snapshot) { seen = described_class.evaluation_context } }.join
+        end
+
+        expect(seen).to eq({ experiment_id: "exp", example_id: "ex" })
+      end
+
+      it "registers a root run created in a child thread into the parent evaluation" do
+        child_run = nil
+        described_class.with_evaluation(experiment_id: "exp", example_id: "ex") do
+          snapshot = described_class.capture
+          Thread.new do
+            described_class.with(snapshot) { child_run = Langsmith::RunTree.new(name: "root").run }
+          end.join
+
+          expect(described_class.evaluation_root_run_id).to eq(child_run.id)
+        end
+      end
+
+      it "ignores inherited evaluation context after the evaluation ends" do
+        skip "requires Fiber[] storage" unless native_fiber_storage?
+
+        with_pool do |pool|
+          described_class.with_evaluation(experiment_id: "exp", example_id: "ex") do
+            Concurrent::Future.execute(executor: pool) { :warm }.wait
+          end
+
+          evaluating = true
+          future = Concurrent::Future.execute(executor: pool) { evaluating = described_class.evaluating? }
+          future.wait
+
+          expect(evaluating).to be false
+        end
+      end
     end
   end
 end
